@@ -22,13 +22,30 @@ N_LAYERS = 3
 MIXES_PER_LAYER = 10
 
 # Threat model: total number of corrupt mixes in the network.
-CORRUPT_MIXES = [0, 3, 6]
+#
+# Each sweep writes its own summary_corrupt_<timestamp>.csv and plot-corrupt.py
+# merges every manifest in files/corrupt/, so corruption levels can be added in
+# separate jobs rather than re-running the whole grid. C = 0/3/6 was run
+# 2026-09-14 (job 23739324, uniform placement); this pass adds C = 10 only.
+# Restore [0, 3, 6, 10] to regenerate everything in one job.
+CORRUPT_MIXES = [10]
+# CORRUPT_MIXES = [0, 3, 6]
 
 # Repetitions per (corrupt_mixes, scenario) pair. Client.py calls np.random.seed()
 # with no argument, so each repetition draws a fresh network/traffic sample.
-REPEATS = 1
+REPEATS = 10
 
 SCENARIOS = {
+    # Each sweep writes its own summary_corrupt_<timestamp>.csv and plot-corrupt.py
+    # merges every manifest in files/corrupt/, so scenarios may be run in separate
+    # jobs -- but they must all use the same corrupt-placement model. All four are
+    # on for the uniform-random-placement sweep (Network.py change of 2026-09-10);
+    # the earlier front-loaded runs live in files/corrupt_frontloaded/.
+    "baseline": {
+        "client_dummies": False,
+        "link_based_dummies": False,
+        "multiple_hop_dummies": False,
+    },
     "client_dummies": {
         "client_dummies": True,
         "link_based_dummies": False,
@@ -73,6 +90,8 @@ FIELDNAMES = [
     "dummy",
     "link_load",
     "link_summary",
+    "corruption",
+    "config",
 ]
 
 
@@ -115,8 +134,13 @@ def snapshot_outputs(scenario: str, corrupt: int, rep: int) -> dict[str, str]:
         "sent": LOGS_DIR / "SentMessages.csv",
         "received": LOGS_DIR / "ReceivedMessages.csv",
         "dummy": LOGS_DIR / "DummyMessages.csv",
-        "link_load": LOGS_DIR / "LinkLoad.csv",
-        "link_summary": LOGS_DIR / "LinkSummary.csv",
+        # Simulation.py writes these PREFIXED. Looking for the bare names meant
+        # copy_if_exists silently skipped them, so every manifest produced before
+        # this fix has empty link_load/link_summary and 0.00000000 in all four
+        # avg_*_per_link columns.
+        "link_load": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_LinkLoad.csv",
+        "link_summary": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_LinkSummary.csv",
+        "corruption": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_Corruption.csv",
     }
 
     suffixes = {
@@ -127,6 +151,7 @@ def snapshot_outputs(scenario: str, corrupt: int, rep: int) -> dict[str, str]:
         "dummy": "DummyMessages",
         "link_load": "LinkLoad",
         "link_summary": "LinkSummary",
+        "corruption": "Corruption",
     }
 
     outputs: dict[str, str] = {}
@@ -134,6 +159,13 @@ def snapshot_outputs(scenario: str, corrupt: int, rep: int) -> dict[str, str]:
         dst = OUT_DIR / f"{prefix}_{suffixes[key]}.csv"
         copy_if_exists(src, dst)
         outputs[key] = str(dst) if dst.exists() else ""
+
+    # Snapshot the config too: the manifest records n_layers, mixes, corrupt and
+    # the dummy flags, but not n_clients, rho, lambda_c or E2E, so without this
+    # a finished run cannot be fully described from its own outputs.
+    cfg_dst = OUT_DIR / f"{prefix}_config.ini"
+    copy_if_exists(CONFIG_PATH, cfg_dst)
+    outputs["config"] = str(cfg_dst) if cfg_dst.exists() else ""
 
     return outputs
 

@@ -9,3 +9,11 @@ class Message:
         self.target_bool = target_bool  # True if this message is a target message
         self.time_left = 0
         self.next_hop_index = 1
+        # Real traffic and client dummies always take part in the probability
+        # accounting. Mix-generated dummies overwrite these in
+        # PoissonMix.set_dummy_policy(), decided from the route, which is fixed
+        # at creation: provides_cover=False means the adversary can tell it is a
+        # dummy, so it carries link load but no probability mass. drop_layer is
+        # the layer it terminates in.
+        self.provides_cover = True
+        self.drop_layer = None

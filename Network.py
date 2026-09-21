@@ -39,7 +39,29 @@ class Network:
         mixnb = 1
         self.all_mixes = set()
         if self.topology == 'stratified':
-            Nbr_Corruption = 0
+            # --- corrupt-mix selection when unifrom_corruption is False ---------
+            #
+            # CURRENT (2026-09-10): uniform random. Draw exactly `corrupt` distinct
+            # mixes from the whole network up front, so every layer -- including
+            # the last -- is equally exposed. mixnb is the 1-based global id that
+            # Corruption.csv records as MixID.
+            total_mixes = self.num_layers * self.mixesPerLayer
+            corrupt_ids = set()
+            if not self.unifrom_corruption:
+                corrupt_ids = set(random.sample(range(1, total_mixes + 1),
+                                                min(self.corrupt, total_mixes)))
+            #
+            # PREVIOUS (front-loaded): walk mixes in creation order -- layer 1
+            # first -- flipping a fair coin on each until the budget is spent.
+            # Getting `corrupt` heads takes ~2*corrupt flips, so at M=10 the
+            # budget was exhausted inside layer 1 (C=3) or layers 1-2 (C=6) and
+            # layer 3 was never corrupt. `corrupt` was an upper bound, not a
+            # count. Results under this model are kept in
+            # files/corrupt_frontloaded/. To restore it: uncomment the two
+            # blocks marked FRONT-LOADED below and comment out the
+            # `corrupt_ids` block above.
+            #
+            # Nbr_Corruption = 0                                   # FRONT-LOADED
             for layer in range(1, self.num_layers + 1):
                 c = 0
                 self.network_dict[layer] = []
@@ -51,12 +73,13 @@ class Network:
                         else:
                             varCorrupt = False
                     else:
-                        if Nbr_Corruption < self.corrupt:
-                            varCorrupt = random.choice([True, False])
-                            if varCorrupt:
-                                Nbr_Corruption += 1
-                        else:
-                            varCorrupt = False
+                        varCorrupt = mixnb in corrupt_ids
+                        # if Nbr_Corruption < self.corrupt:              # FRONT-LOADED
+                        #     varCorrupt = random.choice([True, False])  # FRONT-LOADED
+                        #     if varCorrupt:                             # FRONT-LOADED
+                        #         Nbr_Corruption += 1                    # FRONT-LOADED
+                        # else:                                          # FRONT-LOADED
+                        #     varCorrupt = False                         # FRONT-LOADED
                     mix = self.get_mixnode(self.mix_type, mixnb, layer, self.numberTargets, varCorrupt,
                                            self.probability_dist_mixes[layer - 1][_])
                     self.all_mixes.add(mix)

@@ -260,7 +260,24 @@ class Simulation(object):
         df_link_load = pd.DataFrame(self.Log.link_load)
         df_link_summary = self.aggregate_link_load(df_link_load)
 
+        # Which mixes were actually corrupt. corrupt_mixes is only a request:
+        # with unifrom_corruption False it is an upper bound drawn at random, and
+        # placement is front-loaded either way. Nothing else persists this -- it
+        # existed only in the stdout layer printout, which runs to tens of GB.
+        corruption_rows = []
+        if self.topology == 'stratified':
+            for layer in sorted(self.network.network_dict):
+                for mix in self.network.network_dict[layer]:
+                    corruption_rows.append({
+                        'Layer': layer,
+                        'MixID': mix.id,
+                        'Corrupt': bool(mix.corrupt),
+                    })
+        df_corruption = pd.DataFrame(corruption_rows,
+                                     columns=['Layer', 'MixID', 'Corrupt'])
+
         if self.logging:
+            df_corruption.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_Corruption.csv', index=False)
             df_sent_messages.to_csv(f'{logDir}SentMessages.csv')
             df_received_messages.to_csv(f'{logDir}ReceivedMessages.csv')
             df_dummies_messages.to_csv(f'{logDir}DummyMessages.csv')
