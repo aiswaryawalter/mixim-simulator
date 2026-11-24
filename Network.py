@@ -11,8 +11,13 @@ class Network:
 
     def __init__(self, mix_type, num_layers, nbr_mixes_layers, corrupt, unifrom_corruption, simulation,
                  threshold,
-                 flush_percent, topology,fully_connected, flushtime, probability_dist_mixes, n_cascades,  link_based_dummies, multiple_hop_dummies, rate_mix_dummies, Network_template, numberTargets):
+                 flush_percent, topology,fully_connected, flushtime, probability_dist_mixes, n_cascades,  link_based_dummies, multiple_hop_dummies, rate_mix_dummies, Network_template, numberTargets,
+                 corrupt_layout=None):
         self.simulation = simulation
+        # Optional exact per-layer corrupt counts, e.g. (4, 1, 1). Overrides both
+        # `corrupt` and `unifrom_corruption` when given; positions within each
+        # layer are still drawn at random per run.
+        self.corrupt_layout = corrupt_layout
         self.num_layers = num_layers
         self.mix_type = mix_type
         self.mixesPerLayer = nbr_mixes_layers
@@ -47,7 +52,15 @@ class Network:
             # Corruption.csv records as MixID.
             total_mixes = self.num_layers * self.mixesPerLayer
             corrupt_ids = set()
-            if not self.unifrom_corruption:
+            if self.corrupt_layout is not None:
+                # Fixed per-layer counts, random positions within each layer.
+                # Used to ask "which layer's corruption does the damage" without
+                # the layer split varying from one repetition to the next.
+                for layer, k in enumerate(self.corrupt_layout, start=1):
+                    base = (layer - 1) * self.mixesPerLayer
+                    corrupt_ids |= {base + 1 + i
+                                    for i in random.sample(range(self.mixesPerLayer), int(k))}
+            elif not self.unifrom_corruption:
                 corrupt_ids = set(random.sample(range(1, total_mixes + 1),
                                                 min(self.corrupt, total_mixes)))
             #
@@ -66,7 +79,7 @@ class Network:
                 c = 0
                 self.network_dict[layer] = []
                 for _ in range(self.mixesPerLayer):
-                    if self.unifrom_corruption:
+                    if self.unifrom_corruption and self.corrupt_layout is None:
                         if c < self.corrupt / self.simulation.n_layers:
                             varCorrupt = True
                             c += 1

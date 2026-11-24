@@ -3,14 +3,18 @@
 #SBATCH --output=Logs/mixim-%j.out
 #SBATCH --error=Logs/mixim-%j.err
 #SBATCH --partition=epyc-256
-#SBATCH --cpus-per-task=2
-#SBATCH --time=5-00:00:00
-#SBATCH --mem=100G
+#SBATCH --cpus-per-task=16
+#SBATCH --time=1-00:00:00
+#SBATCH --mem=0
 # Whole node. Job 23663543 (epyc-768, 2026-09-10) shared node602 with a job
 # running ~145 threads on 32 cores and got 21 min of CPU in 8 h -- 20 of 120
 # runs before the time limit. The workload is single-threaded and I/O-bound
 # (prints every message at every hop), so a noisy neighbour is fatal; on a
 # 16-core epyc-256 node the cost of exclusivity is small.
+#
+# --cpus-per-task is the worker count: run-corrupt.py reads SLURM_CPUS_PER_TASK
+# and runs that many main.py subprocesses at once, each ~4-5 GB. --mem=0 takes
+# the whole node's memory, which --exclusive already reserves.
 #SBATCH --exclusive
 
 # Force output to flush immediately
@@ -65,7 +69,9 @@ python3.12 -c "from main import main; print('Import successful')" || {
 }
 
 echo "=== STARTING JOB ==="
-python3.12 run-corrupt.py 2>&1 | tee Logs/mixim-detailed-${SLURM_JOB_ID}.log
+# No tee: per-hop prints are gated behind printing=False now, and each run's
+# own stdout goes to runs/<prefix>/stdout.log.
+python3.12 run-corrupt.py
 
 EXIT_CODE=$?
 echo "=== JOB COMPLETED with exit code: $EXIT_CODE ===" 

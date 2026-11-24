@@ -3,11 +3,14 @@ import time
 from multiprocessing import Pool
 from util import Weights
 import configparser
+import os
 
 def main(rate):
 
     config = configparser.ConfigParser()
-    config.read('ConfigFile.ini')
+    # Overridable so concurrent runs each read their own config instead of
+    # racing on the shared ConfigFile.ini that run-corrupt.py used to rewrite.
+    config.read(os.environ.get('MIXIM_CONFIG', 'ConfigFile.ini'))
 
     topology_vars = config['TOPOLOGY']
     topology = topology_vars['type']
@@ -38,6 +41,19 @@ def main(rate):
     # Threat Model
     corrupt_mixes = int(config['THREATMODEL']['corrupt_mixes'])
     balanced_corruption = config['THREATMODEL'].getboolean('balanced_corruption')
+    # Optional exact per-layer counts, e.g. "4,1,1". Overrides corrupt_mixes and
+    # balanced_corruption; corrupt_mixes is set to the sum so the manifest stays
+    # truthful.
+    corrupt_layout = None
+    layout_str = config['THREATMODEL'].get('corrupt_layout', '').strip()
+    if layout_str:
+        corrupt_layout = tuple(int(x) for x in layout_str.replace('-', ',').split(','))
+        if len(corrupt_layout) != n_layer:
+            raise ValueError(f"corrupt_layout has {len(corrupt_layout)} entries, n_layers is {n_layer}")
+        if any(k < 0 or k > n_mix_per_layer for k in corrupt_layout):
+            raise ValueError(f"corrupt_layout {corrupt_layout} has an entry outside 0..{n_mix_per_layer} (l_mixes_per_layer)")
+        corrupt_mixes = sum(corrupt_layout)
+        print(f"[THREATMODEL] corrupt_layout={corrupt_layout} -> corrupt_mixes={corrupt_mixes}")
     # balanced_corruption = bool(config['THREATMODEL']['balanced_corruption'])
 
     #Dummies
@@ -90,7 +106,7 @@ def main(rate):
     simulation = Simulation(mix_type=mix_type, simDuration=20, rate_client=1/lambda_c, mu=mu, logging=True,
                             topology=topology,fully_connected= fully_connected, n_clients=n_clients, flush_percent=flush_percent, printing=False, flush_timeout=timeout, threshold=threshold, routing=routing, n_layers=n_layer,
                             n_mixes_per_layer=n_mix_per_layer,corrupt= corrupt_mixes,unifrom_corruption= balanced_corruption,probability_dist_mixes=weights,nbr_cascacdes = n_cascade, client_dummies=client_dummies,rate_client_dummies = rate_client_dummies, link_based_dummies = link_dummies, multiple_hops_dummies = multiple_hops_dummies,rate_mix_dummies = rate_mix_dummies,
-                            Network_template=None)
+                            Network_template=None, corrupt_layout=corrupt_layout)
 
     now = time.time()
     entropy, entropy_mean, entropy_median , entropy_q25= simulation.run()

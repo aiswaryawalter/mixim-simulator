@@ -3,65 +3,89 @@ from __future__ import annotations
 
 import configparser
 import csv
+import os
 import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from datetime import datetime
 import json
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
-CONFIG_PATH = ROOT / "ConfigFile.ini"
-LOGS_DIR = ROOT / "Logs"
-OUT_DIR = ROOT / "files" / "corrupt"
+CONFIG_PATH = ROOT / "ConfigFile.ini"       # read once as a template; never written
+RUNS_DIR = ROOT / "runs"                    # per-run scratch: config.ini, Logs/, stdout.log
+OUT_DIR = ROOT / "files" / "corrupt_layout" # keep layout sweeps out of the C-sweep merge
 
 # Fixed topology for this sweep.
 N_LAYERS = 3
 MIXES_PER_LAYER = 10
 
-# Threat model: total number of corrupt mixes in the network.
-#
-# Each sweep writes its own summary_corrupt_<timestamp>.csv and plot-corrupt.py
-# merges every manifest in files/corrupt/, so corruption levels can be added in
-# separate jobs rather than re-running the whole grid. C = 0/3/6 was run
-# 2026-09-14 (job 23739324, uniform placement); this pass adds C = 10 only.
-# Restore [0, 3, 6, 10] to regenerate everything in one job.
-CORRUPT_MIXES = [10]
-# CORRUPT_MIXES = [0, 3, 6]
+# Threat model. One entry per corruption setting:
+#   an int   -> draw that many corrupt mixes uniformly from the whole network
+#   a tuple  -> exact count per layer, positions random within each layer
+# Each sweep writes its own summary_corrupt_<timestamp>.csv; plot-corrupt.py
+# merges every manifest in OUT_DIR. Uniform sweeps (C = 0/3/6/10, jobs
+# 23739324 + 23809582) live in files/corrupt/; this layout sweep asks which
+# layer's corruption does the damage, since under uniform placement the
+# multi-hop variance was entirely the layer-3 count (r = -1.00).
+CORRUPTION = [(4, 1, 1), (1, 4, 1), (1, 1, 4), (6, 0, 0), (0, 6, 0), (0, 0, 6), (2, 2, 2)]
+# CORRUPTION = [0, 3, 6, 10]   # the uniform sweep (set OUT_DIR back to files/corrupt)
 
-# Repetitions per (corrupt_mixes, scenario) pair. Client.py calls np.random.seed()
+# Repetitions per (corruption, scenario) pair. Client.py calls np.random.seed()
 # with no argument, so each repetition draws a fresh network/traffic sample.
 REPEATS = 10
 
+# Concurrent main.py subprocesses. Each is single-threaded and ~4-5 GB peak, so
+# size to the cores of an --exclusive node. Only safe now that every run gets
+# its own config + Logs/ via MIXIM_CONFIG / MIXIM_LOGDIR and the per-hop prints
+# are gated behind printing=False -- 14 parallel writers of unbounded stdout
+# would stall the shared filesystem.
+WORKERS = int(os.environ.get("MIXIM_WORKERS") or os.environ.get("SLURM_CPUS_PER_TASK") or 1)
+
 SCENARIOS = {
-    # Each sweep writes its own summary_corrupt_<timestamp>.csv and plot-corrupt.py
-    # merges every manifest in files/corrupt/, so scenarios may be run in separate
-    # jobs -- but they must all use the same corrupt-placement model. All four are
-    # on for the uniform-random-placement sweep (Network.py change of 2026-09-10);
-    # the earlier front-loaded runs live in files/corrupt_frontloaded/.
+    # baseline is the control: no dummies, so the layout effect on it is pure
+    # "real traffic met a corrupt mix"; subtract it from multi-hop to isolate
+    # the cover-rule effect.
     "baseline": {
         "client_dummies": False,
         "link_based_dummies": False,
         "multiple_hop_dummies": False,
     },
-    "client_dummies": {
-        "client_dummies": True,
-        "link_based_dummies": False,
-        "multiple_hop_dummies": False,
-    },
-    "link_based_dummies": {
-        "client_dummies": False,
-        "link_based_dummies": True,
-        "multiple_hop_dummies": False,
-    },
+    # "client_dummies": {
+    #     "client_dummies": True,
+    #     "link_based_dummies": False,
+    #     "multiple_hop_dummies": False,
+    # },
+    # "link_based_dummies": {
+    #     "client_dummies": False,
+    #     "link_based_dummies": True,
+    #     "multiple_hop_dummies": False,
+    # },
     "multiple_hop_dummies": {
         "client_dummies": False,
         "link_based_dummies": False,
         "multiple_hop_dummies": True,
     },
 }
+
+
+def spec_count(spec) -> int:
+    return sum(spec) if isinstance(spec, tuple) else int(spec)
+
+
+def spec_layout(spec) -> str:
+    """'4,1,1' for a tuple, '' for a uniform draw (what goes in the config)."""
+    return ",".join(str(k) for k in spec) if isinstance(spec, tuple) else ""
+
+
+def spec_label(spec) -> str:
+    """Filename token: C6_D4-1-1 for a layout, C6 for a uniform draw."""
+    c = f"C{spec_count(spec)}"
+    return f"{c}_D{'-'.join(str(k) for k in spec)}" if isinstance(spec, tuple) else c
+
 
 FIELDNAMES = [
     "run_timestamp",
@@ -70,6 +94,7 @@ FIELDNAMES = [
     "n_layers",
     "l_mixes_per_layer",
     "corrupt_mixes",
+    "layout",
     "balanced_corruption",
     "client_dummies",
     "link_based_dummies",
@@ -92,6 +117,7 @@ FIELDNAMES = [
     "link_summary",
     "corruption",
     "config",
+    "failed",
 ]
 
 
@@ -99,75 +125,9 @@ def bool_str(v: bool) -> str:
     return "True" if v else "False"
 
 
-def load_config() -> configparser.ConfigParser:
-    cfg = configparser.ConfigParser()
-    cfg.read(CONFIG_PATH)
-    return cfg
-
-
-def write_config(cfg: configparser.ConfigParser) -> None:
-    with CONFIG_PATH.open("w") as f:
-        cfg.write(f)
-
-
-def run_main() -> None:
-    # Uses current python interpreter (works inside your venv too).
-    subprocess.run([sys.executable, "main.py"], cwd=ROOT, check=True)
-
-
 def copy_if_exists(src: Path, dst: Path) -> None:
     if src.exists():
         shutil.copy2(src, dst)
-
-
-def snapshot_outputs(scenario: str, corrupt: int, rep: int) -> dict[str, str]:
-    """
-    Copy generated Logs/* files into files/corrupt/ with unique names.
-    Every run overwrites the same names in Logs/, so this must happen
-    before the next run starts.
-    """
-    prefix = f"{scenario}_L{N_LAYERS}_M{MIXES_PER_LAYER}_C{corrupt}_R{rep:02d}"
-
-    sources = {
-        "entropy": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_player_Entropy.csv",
-        "targets": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_player_Targets.csv",
-        "sent": LOGS_DIR / "SentMessages.csv",
-        "received": LOGS_DIR / "ReceivedMessages.csv",
-        "dummy": LOGS_DIR / "DummyMessages.csv",
-        # Simulation.py writes these PREFIXED. Looking for the bare names meant
-        # copy_if_exists silently skipped them, so every manifest produced before
-        # this fix has empty link_load/link_summary and 0.00000000 in all four
-        # avg_*_per_link columns.
-        "link_load": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_LinkLoad.csv",
-        "link_summary": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_LinkSummary.csv",
-        "corruption": LOGS_DIR / f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes_Corruption.csv",
-    }
-
-    suffixes = {
-        "entropy": "Entropy",
-        "targets": "Targets",
-        "sent": "SentMessages",
-        "received": "ReceivedMessages",
-        "dummy": "DummyMessages",
-        "link_load": "LinkLoad",
-        "link_summary": "LinkSummary",
-        "corruption": "Corruption",
-    }
-
-    outputs: dict[str, str] = {}
-    for key, src in sources.items():
-        dst = OUT_DIR / f"{prefix}_{suffixes[key]}.csv"
-        copy_if_exists(src, dst)
-        outputs[key] = str(dst) if dst.exists() else ""
-
-    # Snapshot the config too: the manifest records n_layers, mixes, corrupt and
-    # the dummy flags, but not n_clients, rho, lambda_c or E2E, so without this
-    # a finished run cannot be fully described from its own outputs.
-    cfg_dst = OUT_DIR / f"{prefix}_config.ini"
-    copy_if_exists(CONFIG_PATH, cfg_dst)
-    outputs["config"] = str(cfg_dst) if cfg_dst.exists() else ""
-
-    return outputs
 
 
 def compute_run_metrics(outputs: dict[str, str]) -> dict[str, str]:
@@ -225,83 +185,119 @@ def compute_run_metrics(outputs: dict[str, str]) -> dict[str, str]:
     }
 
 
+def snapshot_outputs(prefix: str, logs_dir: Path, cfg_path: Path) -> dict[str, str]:
+    """Move this run's Logs/* into OUT_DIR under unique names (move, not copy:
+    the run dir is scratch and the files are ~1.5 GB per run)."""
+    pre = f"{N_LAYERS}layers_{MIXES_PER_LAYER}mixes"
+    sources = {
+        "entropy":      (logs_dir / f"{pre}_player_Entropy.csv", "Entropy"),
+        "targets":      (logs_dir / f"{pre}_player_Targets.csv", "Targets"),
+        "sent":         (logs_dir / "SentMessages.csv",           "SentMessages"),
+        "received":     (logs_dir / "ReceivedMessages.csv",       "ReceivedMessages"),
+        "dummy":        (logs_dir / "DummyMessages.csv",          "DummyMessages"),
+        "link_load":    (logs_dir / f"{pre}_LinkLoad.csv",        "LinkLoad"),
+        "link_summary": (logs_dir / f"{pre}_LinkSummary.csv",     "LinkSummary"),
+        "corruption":   (logs_dir / f"{pre}_Corruption.csv",      "Corruption"),
+    }
+    outputs: dict[str, str] = {}
+    for key, (src, suffix) in sources.items():
+        dst = OUT_DIR / f"{prefix}_{suffix}.csv"
+        if src.exists():
+            shutil.move(str(src), str(dst))
+        outputs[key] = str(dst) if dst.exists() else ""
+    cfg_dst = OUT_DIR / f"{prefix}_config.ini"
+    shutil.copy2(cfg_path, cfg_dst)
+    outputs["config"] = str(cfg_dst)
+    return outputs
+
+
+def run_one(template: str, spec, scenario_name: str, flags: dict, rep: int, run_ts: str) -> dict[str, str]:
+    """Prepare an isolated run dir, run main.py in it, snapshot, and return the
+    manifest row. Never raises: a failed run comes back with failed=1 so the
+    rest of the pool carries on."""
+    prefix = f"{scenario_name}_L{N_LAYERS}_M{MIXES_PER_LAYER}_{spec_label(spec)}_R{rep:02d}"
+    run_dir = RUNS_DIR / prefix
+    logs_dir = run_dir / "Logs"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    logs_dir.mkdir(parents=True)
+
+    cfg = configparser.ConfigParser()
+    cfg.read_string(template)
+    cfg["TOPOLOGY"]["n_layers"] = str(N_LAYERS)
+    cfg["TOPOLOGY"]["l_mixes_per_layer"] = str(MIXES_PER_LAYER)
+    cfg["THREATMODEL"]["corrupt_mixes"] = str(spec_count(spec))
+    cfg["THREATMODEL"]["corrupt_layout"] = spec_layout(spec)
+    cfg["DUMMIES"]["client_dummies"] = bool_str(flags["client_dummies"])
+    cfg["DUMMIES"]["link_based_dummies"] = bool_str(flags["link_based_dummies"])
+    cfg["DUMMIES"]["multiple_hop_dummies"] = bool_str(flags["multiple_hop_dummies"])
+    cfg_path = run_dir / "config.ini"
+    with cfg_path.open("w") as f:
+        cfg.write(f)
+
+    row = {
+        "run_timestamp": run_ts,
+        "scenario": scenario_name,
+        "repetition": str(rep),
+        "n_layers": str(N_LAYERS),
+        "l_mixes_per_layer": str(MIXES_PER_LAYER),
+        "corrupt_mixes": str(spec_count(spec)),
+        "layout": spec_layout(spec) or "uniform",
+        "balanced_corruption": cfg["THREATMODEL"]["balanced_corruption"],
+        "client_dummies": bool_str(flags["client_dummies"]),
+        "link_based_dummies": bool_str(flags["link_based_dummies"]),
+        "multiple_hop_dummies": bool_str(flags["multiple_hop_dummies"]),
+        "failed": "0",
+    }
+
+    env = dict(os.environ, MIXIM_CONFIG=str(cfg_path), MIXIM_LOGDIR=str(logs_dir) + "/")
+    t0 = time.time()
+    with (run_dir / "stdout.log").open("w") as log:
+        rc = subprocess.run([sys.executable, "main.py"], cwd=ROOT, env=env,
+                            stdout=log, stderr=subprocess.STDOUT).returncode
+    row["_seconds"] = f"{time.time() - t0:.0f}"
+    if rc != 0:
+        row["failed"] = str(rc)
+        return row
+
+    outputs = snapshot_outputs(prefix, logs_dir, cfg_path)
+    row.update(compute_run_metrics(outputs))
+    row.update(outputs)
+    shutil.rmtree(logs_dir, ignore_errors=True)   # anything left is stale
+    return row
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    RUNS_DIR.mkdir(exist_ok=True)
     run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    template = CONFIG_PATH.read_text()
 
-    # Backup config so it gets restored even if a run fails.
-    original_config_text = CONFIG_PATH.read_text()
-
+    jobs = [(spec, name, flags, rep)
+            for spec in CORRUPTION for name, flags in SCENARIOS.items() for rep in range(REPEATS)]
     manifest_path = OUT_DIR / f"summary_corrupt_{run_ts}.csv"
-    total_runs = len(CORRUPT_MIXES) * len(SCENARIOS) * REPEATS
-    run_index = 0
     started = time.time()
+    print(f"Sweep: n_layers={N_LAYERS}, l_mixes_per_layer={MIXES_PER_LAYER}, "
+          f"corruption={CORRUPTION}, scenarios={list(SCENARIOS)}, repeats={REPEATS} "
+          f"-> {len(jobs)} runs on {WORKERS} workers", flush=True)
 
-    print(
-        f"Sweep: n_layers={N_LAYERS}, l_mixes_per_layer={MIXES_PER_LAYER}, "
-        f"corrupt_mixes={CORRUPT_MIXES}, scenarios={list(SCENARIOS)}, "
-        f"repeats={REPEATS} -> {total_runs} runs"
-    )
-
-    try:
-        # Written incrementally so a crash partway through still leaves a usable manifest.
-        with manifest_path.open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
-            writer.writeheader()
-            f.flush()
-
-            for corrupt in CORRUPT_MIXES:
-                for scenario_name, flags in SCENARIOS.items():
-                    for rep in range(REPEATS):
-                        run_index += 1
-
-                        cfg = load_config()
-
-                        cfg["TOPOLOGY"]["n_layers"] = str(N_LAYERS)
-                        cfg["TOPOLOGY"]["l_mixes_per_layer"] = str(MIXES_PER_LAYER)
-
-                        cfg["THREATMODEL"]["corrupt_mixes"] = str(corrupt)
-
-                        cfg["DUMMIES"]["client_dummies"] = bool_str(flags["client_dummies"])
-                        cfg["DUMMIES"]["link_based_dummies"] = bool_str(flags["link_based_dummies"])
-                        cfg["DUMMIES"]["multiple_hop_dummies"] = bool_str(flags["multiple_hop_dummies"])
-
-                        write_config(cfg)
-
-                        print(
-                            f"[{run_index}/{total_runs}] scenario={scenario_name}, "
-                            f"n_layers={N_LAYERS}, l_mixes_per_layer={MIXES_PER_LAYER}, "
-                            f"corrupt_mixes={corrupt}, rep={rep}",
-                            flush=True,
-                        )
-                        run_main()
-
-                        outputs = snapshot_outputs(scenario_name, corrupt, rep)
-                        metrics = compute_run_metrics(outputs)
-
-                        row = {
-                            "run_timestamp": run_ts,
-                            "scenario": scenario_name,
-                            "repetition": str(rep),
-                            "n_layers": str(N_LAYERS),
-                            "l_mixes_per_layer": str(MIXES_PER_LAYER),
-                            "corrupt_mixes": str(corrupt),
-                            "balanced_corruption": cfg["THREATMODEL"]["balanced_corruption"],
-                            "client_dummies": bool_str(flags["client_dummies"]),
-                            "link_based_dummies": bool_str(flags["link_based_dummies"]),
-                            "multiple_hop_dummies": bool_str(flags["multiple_hop_dummies"]),
-                            **metrics,
-                            **outputs,
-                        }
-                        writer.writerow(row)
-                        f.flush()
-
-    finally:
-        # Always restore original config file
-        CONFIG_PATH.write_text(original_config_text)
+    done = failed = 0
+    # Rows are written and flushed as they complete, so a killed sweep still
+    # leaves a usable manifest. Only the main thread touches the file.
+    with manifest_path.open("w", newline="") as f, ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES, extrasaction="ignore")
+        writer.writeheader(); f.flush()
+        futures = {pool.submit(run_one, template, *j, run_ts): j for j in jobs}
+        for fut in as_completed(futures):
+            spec, name, _, rep = futures[fut]
+            row = fut.result()
+            writer.writerow(row); f.flush()
+            done += 1; failed += row["failed"] != "0"
+            print(f"[{done}/{len(jobs)}] {name} {spec_label(spec)} rep={rep} "
+                  f"{'FAILED rc=' + row['failed'] if row['failed'] != '0' else row['_seconds'] + 's'}", flush=True)
 
     elapsed = time.time() - started
-    print(f"Done in {elapsed / 60:.1f} min. Saved outputs to: {OUT_DIR}")
+    print(f"Done in {elapsed / 60:.1f} min ({failed} failed). Saved outputs to: {OUT_DIR}")
     print(f"Manifest: {manifest_path}")
 
 

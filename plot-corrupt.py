@@ -14,6 +14,7 @@ Usage:
     python plot-corrupt.py                         # all manifests merged, arrival time
     python plot-corrupt.py files/corrupt/summary_corrupt_X.csv
     python plot-corrupt.py --x sent                # progression vs send time
+    python plot-corrupt.py --layout                # layout sweep in files/corrupt_layout/
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
 CORRUPT_DIR = ROOT / "files" / "corrupt"
+LAYOUT_DIR = ROOT / "files" / "corrupt_layout"
 
 SCENARIO_ORDER = ["baseline", "client_dummies", "link_based_dummies", "multiple_hop_dummies"]
 SCENARIO_LABEL = {
@@ -62,13 +64,29 @@ WARMUP_END = 4.0
 WINDOW_WARMUP = dict(label="warm-up (0–4)", color="#fdebc8")
 WINDOW_STEADY = dict(label="steady",          color="#d9efd3")
 
+# Layout sweep (--layout). Colour encodes the layer-3 count -- the variable that
+# drives multi-hop entropy -- blue (0) -> green (1) -> grey (2) -> orange (4) ->
+# red (6), with a light/dark pair where two layouts share a count.
+LAYOUT_COLOR = {
+    "6,0,0": "#1f5fbf", "0,6,0": "#6baed6",
+    "4,1,1": "#2ca02c", "1,4,1": "#98df8a",
+    "2,2,2": "#7f7f7f",
+    "1,1,4": "#ff7f0e",
+    "0,0,6": "#d62728",
+}
+LAYOUT_PANELS = [
+    ("one layer dominant",     ["4,1,1", "1,4,1", "1,1,4", "2,2,2"]),
+    ("all six in one layer",   ["6,0,0", "0,6,0", "0,0,6", "2,2,2"]),
+]
+BASELINE_STYLE = dict(color="black", ls="--", lw=1.8)
+
 TIME_BIN = 0.5      # simulation time units per bin for the progression curves
 MIN_PER_BIN = 5     # bins with fewer messages (per rep) are dropped
 
 
 # --------------------------------------------------------------------------- io
 
-def load_manifest(path: Path | None) -> pd.DataFrame:
+def load_manifest(path: Path | None, directory: Path = CORRUPT_DIR) -> pd.DataFrame:
     """One explicit manifest, or -- by default -- every summary_corrupt_*.csv in
     files/corrupt/ merged. Scenarios are often run as separate jobs (each writes
     its own manifest), so merging is what makes them land on the same figure.
@@ -77,13 +95,14 @@ def load_manifest(path: Path | None) -> pd.DataFrame:
     if path is not None:
         paths = [path]
     else:
-        paths = sorted(CORRUPT_DIR.glob("summary_corrupt_*.csv"))  # timestamp in name -> chronological
+        paths = sorted(directory.glob("summary_corrupt_*.csv"))  # timestamp in name -> chronological
         if not paths:
-            sys.exit(f"no summary_corrupt_*.csv in {CORRUPT_DIR}")
+            sys.exit(f"no summary_corrupt_*.csv in {directory}")
     frames = [pd.read_csv(p) for p in paths]
     m = pd.concat(frames, ignore_index=True)
     before = len(m)
-    m = m.drop_duplicates(subset=["scenario", "corrupt_mixes", "repetition"], keep="last").reset_index(drop=True)
+    key = ["scenario", "corrupt_mixes", "repetition"] + (["layout"] if "layout" in m.columns else [])
+    m = m.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
     m["mean_entropy"] = m["mean_entropy"].astype(float)
     m["corrupt_mixes"] = m["corrupt_mixes"].astype(int)
     for p, f in zip(paths, frames):
@@ -120,22 +139,24 @@ def load_entropy(row: pd.Series) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- progression
 
-def binned_progression(m: pd.DataFrame, x_col: str) -> pd.DataFrame:
-    """Per (scenario, corrupt, bin): mean and sd across repetitions of the
-    per-repetition bin mean. The sd is rep-to-rep variability, which is the
-    honest error bar here -- message-level spread within a bin is much wider
-    and is a property of the metric, not of the estimate."""
+def binned_progression(m: pd.DataFrame, x_col: str, keys=("scenario", "corrupt")) -> pd.DataFrame:
+    """Per (*keys, bin): mean and sd across repetitions of the per-repetition
+    bin mean. The sd is rep-to-rep variability, which is the honest error bar
+    here -- message-level spread within a bin is much wider and is a property
+    of the metric, not of the estimate. `keys` name manifest columns
+    ('corrupt' maps to corrupt_mixes); the layout sweep uses ('scenario', 'layout')."""
+    col = {"corrupt": "corrupt_mixes"}
     rows = []
     for _, r in m.iterrows():
         e = load_entropy(r)
         e["bin"] = np.floor(e[x_col] / TIME_BIN) * TIME_BIN
         g = e.groupby("bin")["Entropy"].agg(["mean", "count"])
         g = g[g["count"] >= MIN_PER_BIN]
+        ident = {k: r[col.get(k, k)] for k in keys}
         for b, s in g.iterrows():
-            rows.append(dict(scenario=r["scenario"], corrupt=r["corrupt_mixes"],
-                             rep=r["repetition"], bin=b, entropy=s["mean"]))
+            rows.append(dict(**ident, rep=r["repetition"], bin=b, entropy=s["mean"]))
     per_rep = pd.DataFrame(rows)
-    return (per_rep.groupby(["scenario", "corrupt", "bin"])["entropy"]
+    return (per_rep.groupby([*keys, "bin"])["entropy"]
                    .agg(mean="mean", sd="std", n="count").reset_index())
 
 
@@ -210,6 +231,68 @@ def plot_progression_by_scenario(prog, scen, x_label, e2e, out: Path):
     fig.suptitle(f"Effect of corruption level on entropy (E2E={e2e})", fontsize=13, y=0.985)
     fig.tight_layout(rect=[0, 0, 1, 0.955])
     fig.savefig(out, dpi=170); plt.close(fig)
+
+
+def plot_progression_by_layout(prog, base, x_label, e2e, out: Path):
+    """Multi-hop entropy progression per corruption layout, two panels, with the
+    no-dummy baseline (pooled over every layout: it is layout-insensitive,
+    7.60-7.98 bits at C=6) as a reference in each."""
+    fig, axes = plt.subplots(1, len(LAYOUT_PANELS), figsize=(7.2 * len(LAYOUT_PANELS), 5.0), sharey=True)
+    axes = np.atleast_1d(axes)
+    xmax = float(prog["bin"].max()) + TIME_BIN
+    for ax, (title, layouts) in zip(axes, LAYOUT_PANELS):
+        ax.axvspan(0, WARMUP_END, color=WINDOW_WARMUP["color"], lw=0, zorder=0)
+        ax.axvspan(WARMUP_END, xmax, color=WINDOW_STEADY["color"], lw=0, zorder=0)
+        for lay in layouts:
+            d = prog[prog.layout == lay].sort_values("bin")
+            if d.empty:
+                continue
+            col = LAYOUT_COLOR.get(lay, "#333333")
+            ax.plot(d["bin"], d["mean"], color=col, lw=2.4, label=lay.replace(",", "-"), zorder=3)
+            sd = d["sd"].fillna(0)
+            ax.fill_between(d["bin"], d["mean"] - sd, d["mean"] + sd, color=col, alpha=0.18, lw=0, zorder=2)
+        if not base.empty:
+            b = base.sort_values("bin")
+            ax.plot(b["bin"], b["mean"], label="baseline (no dummies)", zorder=3, **BASELINE_STYLE)
+            sd = b["sd"].fillna(0)
+            ax.fill_between(b["bin"], b["mean"] - sd, b["mean"] + sd, color="black", alpha=0.10, lw=0, zorder=2)
+        ax.set_title(f"corrupt mixes per layer (L1-L2-L3): {title}")
+        ax.set_xlabel(x_label)
+        ax.set_xlim(0, xmax)
+        ax.grid(True, alpha=0.3, zorder=1)
+        ax.legend(loc="lower right", fontsize=9, framealpha=0.9, title="layout", title_fontsize=9)
+    axes[0].set_ylabel("Entropy (bits)")
+    fig.suptitle(f"Multi-hop dummies: entropy progression by corruption layout, 6 corrupt of 30 (E2E={e2e})",
+                 fontsize=12, y=0.99)
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    fig.savefig(out, dpi=170); plt.close(fig)
+
+
+def plot_entropy_vs_layer3(m, out: Path):
+    """The headline: mean multi-hop entropy against the number of corrupt mixes
+    in the last layer, one labelled point per layout, baseline as a band."""
+    mh = m[m.scenario == "multiple_hop_dummies"].copy()
+    mh["c3"] = mh["layout"].str.split(",").str[2].astype(int)
+    g = mh.groupby(["layout", "c3"])["mean_entropy"].agg(["mean", "std"]).reset_index()
+    bl = m[m.scenario == "baseline"]["mean_entropy"]
+    fig, ax = plt.subplots(figsize=(6.8, 4.6))
+    ax.axhspan(bl.mean() - bl.std(), bl.mean() + bl.std(), color="black", alpha=0.08, lw=0)
+    ax.axhline(bl.mean(), label="baseline (no dummies), all layouts", **BASELINE_STYLE)
+    for _, r in g.iterrows():
+        ax.errorbar(r["c3"], r["mean"], yerr=r["std"], fmt="o", ms=8, capsize=3,
+                    color=LAYOUT_COLOR.get(r["layout"], "#333333"))
+        ax.annotate(r["layout"].replace(",", "-"), (r["c3"], r["mean"]), textcoords="offset points",
+                    xytext=(8, 4), fontsize=9, color=LAYOUT_COLOR.get(r["layout"], "#333333"))
+    k = np.polyfit(g["c3"], g["mean"], 1)
+    xs = np.array([g["c3"].min(), g["c3"].max()])
+    ax.plot(xs, np.polyval(k, xs), color="#555555", lw=1, ls=":", label=f"fit: {k[0]:+.2f} bits per corrupt L3 mix")
+    ax.set_xlabel("corrupt mixes in layer 3 (of 6 total)")
+    ax.set_ylabel("mean entropy (bits)")
+    ax.set_xticks(sorted(g["c3"].unique()))
+    ax.grid(True, alpha=0.3)
+    ax.legend(frameon=False, fontsize=9, loc="upper right")
+    ax.set_title("Multi-hop entropy is set by how many corrupt mixes sit in the last layer", fontsize=11)
+    fig.tight_layout(); fig.savefig(out, dpi=170); plt.close(fig)
 
 
 # ------------------------------------------------------------------ summaries
@@ -349,7 +432,31 @@ def main() -> None:
         if args[i + 1] == "sent":
             x_col, x_label = "TimeLeft", "Send time (s)"
         del args[i:i + 2]
+    layout_mode = "--layout" in args
+    if layout_mode:
+        args.remove("--layout")
     manifest = Path(args[0]) if args else None
+
+    if layout_mode:
+        m = load_manifest(manifest, LAYOUT_DIR)
+        outdir = LAYOUT_DIR / "plots" / datetime.now().strftime("%Y%m%d_%H%M%S")
+        outdir.mkdir(parents=True, exist_ok=True)
+        e2e = read_e2e(m)
+        print("binning entropy progression by layout ...")
+        prog = binned_progression(m, x_col, keys=("scenario", "layout"))
+        mh = prog[prog.scenario == "multiple_hop_dummies"]
+        # baseline pooled over layouts: re-bin without the layout key
+        base = binned_progression(m[m.scenario == "baseline"], x_col, keys=("scenario",))
+        for name, fn in {
+            "entropy_progression_by_layout.png": lambda p: plot_progression_by_layout(mh, base, x_label, e2e, p),
+            "entropy_vs_layer3.png":             lambda p: plot_entropy_vs_layer3(m, p),
+        }.items():
+            fn(outdir / name); print(f"  wrote {outdir / name}")
+        summ = (m.groupby(["scenario", "layout"])
+                 .agg(runs=("repetition", "count"), mean_entropy=("mean_entropy", "mean"),
+                      sd=("mean_entropy", "std"), dummy_per_link=("avg_dummy_per_link", "mean")).reset_index())
+        summ.to_csv(outdir / "summary_table.csv", index=False); print(f"  wrote {outdir / 'summary_table.csv'}")
+        return
 
     m = load_manifest(manifest)
     scen = scenarios_present(m)

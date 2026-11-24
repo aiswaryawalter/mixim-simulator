@@ -9,7 +9,11 @@ from util import XRD_New
 import os
 
 DEFAULT_TOPOLOGY = 'stratified'
-logDir = 'Logs/'
+# Overridable so concurrent runs (run-corrupt.py's worker pool) each get their
+# own output directory instead of clobbering a shared Logs/.
+logDir = os.environ.get('MIXIM_LOGDIR', 'Logs/')
+if not logDir.endswith('/'):
+    logDir += '/'
 if not os.path.exists(logDir):
     os.makedirs(logDir)
 
@@ -19,7 +23,8 @@ class Simulation(object):
     def __init__(self, mix_type, simDuration, rate_client, mu, logging, topology, fully_connected, n_clients,
                  flush_percent, printing, flush_timeout, threshold, routing, n_layers,
                  n_mixes_per_layer, corrupt, unifrom_corruption, probability_dist_mixes, nbr_cascacdes, client_dummies,
-                 rate_client_dummies, link_based_dummies, multiple_hops_dummies, rate_mix_dummies, Network_template):
+                 rate_client_dummies, link_based_dummies, multiple_hops_dummies, rate_mix_dummies, Network_template,
+                 corrupt_layout=None):
 
         self.Log = Log()
         self.logs = []
@@ -70,7 +75,8 @@ class Simulation(object):
                                self.probability_dist_mixes,
                                self.n_cascades, self.link_based_dummies, self.multiple_hop_dummies,
                                self.rate_mix_dummies,
-                               Network_template, self.n_targets)
+                               Network_template, self.n_targets,
+                               corrupt_layout=corrupt_layout)
 
         self.set_clients(self.probability_dist_mixes, self.n_targets, self.client_dummies, self.rate_client_dummies,
                          self.Log)
@@ -85,7 +91,8 @@ class Simulation(object):
         self.numberrounds = []
 
     def set_stable_mix(self, index):
-        print(f"[{self.env.now}] Entered set_stable_mix for index={index}")
+        if self.printing:
+            print(f"[{self.env.now}] Entered set_stable_mix for index={index}")
         if self.mix_type == 'pool':
             yield self.env.timeout(10)
             self.startAttack = True
@@ -96,7 +103,8 @@ class Simulation(object):
         if all(self.stableMixL1):
             yield self.env.timeout(2)
             self.startAttack = True
-        print(f"[{self.env.now}] set_stable_mix done => startAttack={self.startAttack}")
+        if self.printing:
+            print(f"[{self.env.now}] set_stable_mix done => startAttack={self.startAttack}")
 
 
     def set_stable_chain(self, position):
@@ -319,17 +327,20 @@ class Simulation(object):
         for m in range(len(tableProb)):
             row = np.array(tableProb[m], dtype=float)
             row_sum = row.sum()
-            print(f"Row sum for row {m}: {row_sum}")
+            if self.printing:
+                print(f"Row sum for row {m}: {row_sum}")
 
             if np.isclose(row_sum, 1.0, atol=0.3):
                 row_entropy = 0.0
                 for p in row:
                     if p != 0:
                         row_entropy += -p * np.log2(p)
-                print(f"Entropy of {m}: {row_entropy}")
+                if self.printing:
+                    print(f"Entropy of {m}: {row_entropy}")
                 entropy[m] = row_entropy
             else:
-                print(f"Entropy of {m}: 0.0 (row sum is not 1.0)")
+                if self.printing:
+                    print(f"Entropy of {m}: 0.0 (row sum is not 1.0)")
                 entropy[m] = 0.0 
 
   

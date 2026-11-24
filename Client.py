@@ -89,8 +89,10 @@ class Client:
             receiver = self
         else:
             receiver = sample(list(self.other_clients), k=1)[0]
-        print(f"[Route Delays]: {delays}")
-        print(f"==>> receiver: {receiver} at time {self.env.now}")
+        if self.simulation.printing:
+            print(f"[Route Delays]: {delays}")
+        if self.simulation.printing:
+            print(f"==>> receiver: {receiver} at time {self.env.now}")
         route += [receiver]
         route_ids += [receiver.id]
 
@@ -112,7 +114,8 @@ class Client:
         if message.type == 'ClientDummy':
             # Log ClientDummy when it reaches destination
             self.log.dummies_dropped_end_link(message, self.id)
-            print(f'ClientDummy {message.id} dropped at destination Client {self.id} at time {self.env.now}')
+            if self.simulation.printing:
+                print(f'ClientDummy {message.id} dropped at destination Client {self.id} at time {self.env.now}')
         self.log.received_messages_f(message)
         if message.target_bool and self.simulation.printing:
             print(f'Target message arrived at destination Client at time {self.env.now}')

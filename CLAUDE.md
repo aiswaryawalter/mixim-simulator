@@ -18,18 +18,22 @@ python main.py                          # one simulation using ConfigFile.ini as
 python run.py                           # sweep: mixes-per-layer 3..10 x 4 dummy scenarios -> files/
 python run-corrupt.py                   # sweep: corrupt_mixes 0/3/6 x 3 dummy scenarios -> files/corrupt/
 python plot.py                          # entropy-vs-arrival-time grid from files/*_Entropy.csv
-python plot-corrupt.py                  # 7 figures + table from the newest files/corrupt/summary_corrupt_*.csv
+python plot-corrupt.py                  # 7 figures + table, merging every files/corrupt/summary_corrupt_*.csv
 
-sbatch mixim.sbatch                     # SLURM (epyc-768, 50G, 8h); recreates the venv, then runs run-corrupt.py
+sbatch mixim.sbatch                     # SLURM (epyc-256, --exclusive, 16 workers, 1 day); recreates the venv, then runs run-corrupt.py
 ```
 
 There is no checked-in venv and no smoke test. Before iterating on code, cut `n_clients` (250 → ~10) and `l_mixes_per_layer` in `ConfigFile.ini`: cost is O(N²) in messages (see below), so the stock config is a multi-hour run, not a sanity check. Restore the config afterwards — the sweep drivers read it as their base.
+
+**`run-corrupt.py` runs its grid in parallel and never touches the shared config or `Logs/`.** Each run gets `runs/<prefix>/` with its own `config.ini` and `Logs/`, passed to `main.py` via `MIXIM_CONFIG` / `MIXIM_LOGDIR` (both read with a default, so a bare `python main.py` behaves as before). `WORKERS` = `MIXIM_WORKERS` or `SLURM_CPUS_PER_TASK` or 1; runs are ~4–5 GB each, single-threaded, so size it to the cores of an `--exclusive` node. Outputs are *moved* out of the run dir on completion; a failed run records `failed=<rc>` in the manifest instead of aborting the sweep. Its `CORRUPTION` list takes ints (uniform draw of that many) or tuples like `(4, 1, 1)` (exact per-layer counts, random positions within each layer — written to the config as `corrupt_layout = 4,1,1`, which overrides `corrupt_mixes`/`balanced_corruption`; `main.py` rejects an entry above `l_mixes_per_layer`). Layout sweeps go to `files/corrupt_layout/`, uniform sweeps to `files/corrupt/` — the manifest's `layout` column is part of the dedup key in `plot-corrupt.py`, but that script does not yet group by layout, so plotting a layout sweep needs a small extension.
+
+**`printing=False` is now genuinely silent.** All 18 per-hop prints (`PoissonMix`, `Client`, `Relay`, `Simulation`) sit behind the flag; a full run emits ~4 KB of stdout instead of ~1 GB. This is what makes parallel runs safe on the shared filesystem — before it, one sequential job wrote 30–160 GB and stalled for hours on a bad BeeGFS night.
 
 `mixim.sbatch` hardcodes which driver it runs — edit the last `python3.12 <script>` line ([mixim.sbatch:62](mixim.sbatch#L62), currently `run-corrupt.py`) to switch between `run.py`, `run-corrupt.py`, and `main.py`. Measured on the stock config (250 clients, M=10, `REPEATS=10`, 90 runs): 4h06m wall, **MaxRSS 4.8 GB** — so `--mem=50G` is ~10× over, and dropping it to ~8G lets the job land on the many nodes that have free CPUs but only ~10 GB unallocated. `epyc-256` was memory-saturated (every node 240/256 GB allocated); `epyc-768` started immediately. Check fit with CPU *and* memory on the same node, not idle-CPU counts. Stdout runs ~9 MB/s and the `tee` doubles it; 90 runs left ~120 GB on disk (sparse, ~2.5× that apparent) — delete `Logs/mixim-*` afterwards.
 
 `plot.py` only reads the **flat** `files/` directory and silently skips anything outside `3 <= M <= 9`, so it pairs with `run.py` output, not `run-corrupt.py`'s `files/corrupt/` — and it drops the `M=10` run that `run.py` produces. `plot-corrupt.py` is the driver for corrupt sweeps: it reads the manifest rather than globbing filenames, so it works at any M, averages over repetitions, and takes `--x sent` to plot against send time instead of arrival time. It plots whatever scenarios the manifest contains — `run-corrupt.py`'s `SCENARIOS` has no `baseline`, so there is no no-dummy line unless you add one.
 
-Simulations print one or more lines **per message per hop**. A single sweep produces tens of GB of stdout — `mixim.sbatch` sends it to `Logs/mixim-<jobid>.out` plus a `tee` copy in `Logs/mixim-detailed-<jobid>.log`. Never `cat` any of them; use `head`/`grep`/`tail`. `printing`/`logging` are hardcoded to `True` in [main.py:90-91](main.py#L90-L91).
+With `printing=True` simulations print one or more lines **per message per hop** and a sweep produces tens of GB of stdout — never `cat` such a log; use `head`/`grep`/`tail`. `main.py` now passes `printing=False`; `logging` stays `True` (the CSVs). Old job logs of that size may still sit in `Logs/mixim-*` — safe to delete.
 
 ## Architecture
 

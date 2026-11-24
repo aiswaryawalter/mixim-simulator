@@ -33,7 +33,8 @@ class PoissonMix(Mix):
             lambdaClient = self.simulation.rate_client
             average = (clients * lambdaClient * self.simulation.mu) * self.pr_mix
             var1 = len(self.pool) >= average
-            print(f"var1 -> {var1}  self.pool -> {len(self.pool)}  average -> {average}")
+            if self.simulation.printing:
+                print(f"var1 -> {var1}  self.pool -> {len(self.pool)}  average -> {average}")
             if self.simulation.topology == 'stratified':
                 if var1 and self.layer == 1:
                     self.env.process(self.simulation.set_stable_mix(self.id - 1))
@@ -111,7 +112,8 @@ class PoissonMix(Mix):
         if (not self.corrupt) and msg.provides_cover:
             # to target-fixed-msgs
             # for j in range(0, self.n_targets):
-            print(f"[TARGET][update probability]Pool Size: {pool_size}")
+            if self.simulation.printing:
+                print(f"[TARGET][update probability]Pool Size: {pool_size}")
             # to target-all-msgs
             total_msgs = len(self.simulation.Log.sent_messages["MessageID"])
             while len(msg.pr_target) < total_msgs:
@@ -121,7 +123,8 @@ class PoissonMix(Mix):
             for j in range(total_msgs):
                 msg.pr_target[j] = self.Pmix[j] / pool_size
                 self.Pmix[j] = self.Pmix[j] - msg.pr_target[j]
-            print(f"[TARGET][update probability][{msg.id}] {msg.target_bool}: {msg.pr_target}")
+            if self.simulation.printing:
+                print(f"[TARGET][update probability][{msg.id}] {msg.target_bool}: {msg.pr_target}")
 
     def drop_dummies(self, msg):
         # A covering dummy keeps its pool slot and the mass it deposited into
@@ -133,7 +136,8 @@ class PoissonMix(Mix):
         # if self.layer == self.simulation.n_layers:
         # fix client-dummy
         self.simulation.Log.dummies_dropped_end_link( msg, self.id)
-        print(f"[DROP DUMMY][{msg.id}] dropped at Mix[{self.id}] Layer {self.layer}")
+        if self.simulation.printing:
+            print(f"[DROP DUMMY][{msg.id}] dropped at Mix[{self.id}] Layer {self.layer}")
 
     def set_dummy_policy(self, dummy):
         """Decide, from the route -- which is fixed at creation -- whether this
@@ -168,7 +172,8 @@ class PoissonMix(Mix):
             new_message = self.create_dummies(dummy_id)
             new_message.creator = self.id
             self.set_dummy_policy(new_message)
-            print(f"[CREATE DUMMY][{new_message.id}] created at Mix[{self.id}] Layer {self.layer}")
+            if self.simulation.printing:
+                print(f"[CREATE DUMMY][{new_message.id}] created at Mix[{self.id}] Layer {self.layer}")
             # to target-all-msgs
             total_messages = len(self.simulation.Log.sent_messages["MessageID"])
             while len(new_message.pr_target) < total_messages:
@@ -177,7 +182,8 @@ class PoissonMix(Mix):
             # included -- so the one-hot is unconditional.
             for i in range(total_messages):
                 if i == total_messages-1:
-                    print(f"[CREATE DUMMY] ID: {new_message.id} | i= {i} | total_messages-1 = {total_messages-1}")
+                    if self.simulation.printing:
+                        print(f"[CREATE DUMMY] ID: {new_message.id} | i= {i} | total_messages-1 = {total_messages-1}")
                     new_message.pr_target[i] = float(1.0)
                 else:
                     new_message.pr_target[i] = float(0.0)
