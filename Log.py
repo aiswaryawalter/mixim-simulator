@@ -13,7 +13,8 @@ class Log:
             'ReceiverID': [],
             'SenderLayer': [],
             'ReceiverLayer': [],
-            'IsMixMix': []
+            'IsMixMix': [],
+            'LinkDelay': []
         }
 
     def dummies_dropped_end_link(self, dummy, dropping_node):
@@ -46,7 +47,7 @@ class Log:
         self.target_messages["MessageID"].append(msg_id)
         self.target_messages["TimeLeft"].append(time_left)
     
-    def log_link_load(self, message, sender, receiver, now):
+    def log_link_load(self, message, sender, receiver, now, link_delay):
         """Log a message traversal across a single hop."""
         sender_layer = getattr(sender, 'layer', None)  # None for clients
         receiver_layer = getattr(receiver, 'layer', None)
@@ -60,3 +61,4 @@ class Log:
         self.link_load['SenderLayer'].append(sender_layer)
         self.link_load['ReceiverLayer'].append(receiver_layer)
         self.link_load['IsMixMix'].append(is_mix_mix)
+        self.link_load['LinkDelay'].append(link_delay)

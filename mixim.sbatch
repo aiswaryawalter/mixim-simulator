@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=corrupt
+#SBATCH --job-name=nym-latency
 #SBATCH --output=Logs/mixim-%j.out
 #SBATCH --error=Logs/mixim-%j.err
 #SBATCH --partition=epyc-256
@@ -33,6 +33,9 @@ echo "CPUs allocated: $SLURM_CPUS_PER_TASK"
 echo "Memory allocated: $SLURM_MEM_PER_NODE MB"
 echo "Start time: $(date)"
 echo "Available memory: $(free -h)"
+# Which code produced these results: every main.py subprocess reads the working
+# tree, so commit before submitting and do not edit the repo while this runs.
+echo "Git: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD), $(git status --porcelain --untracked-files=no | wc -l) uncommitted tracked file(s)"
 
 module load python/3.12 || { echo "ERROR: Python 3.12 failed to load"; exit 1; }
 echo "Python loaded successfully"

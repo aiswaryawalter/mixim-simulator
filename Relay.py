@@ -1,6 +1,3 @@
-link_delay = [0.01, 0.1]
-
-
 import numpy as np
 
 
@@ -62,11 +59,16 @@ class Attacker:
                     print(f"Target message chosen: id={msg.id}, route={msg.route} at time= {self.env.now}")
                 # remove stable mix condition reset
                 # self.var = False
-                yield self.env.timeout(2)
+                # Pause before every target's first hop ([LATENCY] first_hop_pause,
+                # default 2). With every message a target it just delays all real
+                # traffic by that much (E2E ~3, not 1); 0 removes it.
+                if self.simulation.first_hop_pause:
+                    yield self.env.timeout(self.simulation.first_hop_pause)
                 self.var = True
 
-        self.simulation.Log.log_link_load(msg, sender, receiver, self.env.now)
-        yield self.env.timeout(0.05)  # 'link' delay
+        link_delay = self.simulation.latency.delay(sender, receiver)
+        self.simulation.Log.log_link_load(msg, sender, receiver, self.env.now, link_delay)
+        yield self.env.timeout(link_delay)  # 'link' delay, see Latency.py
         receiver.receive_message(msg)
         self.checkEndSim()
 

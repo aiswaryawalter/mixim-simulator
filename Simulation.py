@@ -5,6 +5,7 @@ import pandas as pd
 import numpy as np
 from Relay import Attacker
 from Log import Log
+from Latency import LinkLatency
 from util import XRD_New
 import os
 
@@ -24,9 +25,13 @@ class Simulation(object):
                  flush_percent, printing, flush_timeout, threshold, routing, n_layers,
                  n_mixes_per_layer, corrupt, unifrom_corruption, probability_dist_mixes, nbr_cascacdes, client_dummies,
                  rate_client_dummies, link_based_dummies, multiple_hops_dummies, rate_mix_dummies, Network_template,
-                 corrupt_layout=None):
+                 corrupt_layout=None, latency=None, first_hop_pause=2):
 
         self.Log = Log()
+        # Per-hop link delay model; the default reproduces the old constant 0.05.
+        self.latency = latency if latency is not None else LinkLatency()
+        # Delay before a target's first hop, see Attacker.relay().
+        self.first_hop_pause = first_hop_pause
         self.logs = []
         self.logging = logging
         self.printing = printing
@@ -77,6 +82,7 @@ class Simulation(object):
                                self.rate_mix_dummies,
                                Network_template, self.n_targets,
                                corrupt_layout=corrupt_layout)
+        self.latency.assign_mixes(self.network.all_mixes)
 
         self.set_clients(self.probability_dist_mixes, self.n_targets, self.client_dummies, self.rate_client_dummies,
                          self.Log)
@@ -280,9 +286,11 @@ class Simulation(object):
                         'Layer': layer,
                         'MixID': mix.id,
                         'Corrupt': bool(mix.corrupt),
+                        # Nym node this mix stood for (latency model = nym); blank otherwise.
+                        'NymIndex': getattr(mix, 'nym_node', None),
                     })
         df_corruption = pd.DataFrame(corruption_rows,
-                                     columns=['Layer', 'MixID', 'Corrupt'])
+                                     columns=['Layer', 'MixID', 'Corrupt', 'NymIndex'])
 
         if self.logging:
             df_corruption.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_Corruption.csv', index=False)

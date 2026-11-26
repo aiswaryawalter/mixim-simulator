@@ -17,7 +17,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "ConfigFile.ini"       # read once as a template; never written
 RUNS_DIR = ROOT / "runs"                    # per-run scratch: config.ini, Logs/, stdout.log
-OUT_DIR = ROOT / "files" / "corrupt_layout" # keep layout sweeps out of the C-sweep merge
+OUT_DIR = ROOT / "files" / "nym_latency"   # constant-vs-Nym link latency comparison
 
 # Fixed topology for this sweep.
 N_LAYERS = 3
@@ -31,8 +31,16 @@ MIXES_PER_LAYER = 10
 # 23739324 + 23809582) live in files/corrupt/; this layout sweep asks which
 # layer's corruption does the damage, since under uniform placement the
 # multi-hop variance was entirely the layer-3 count (r = -1.00).
-CORRUPTION = [(4, 1, 1), (1, 4, 1), (1, 1, 4), (6, 0, 0), (0, 6, 0), (0, 0, 6), (2, 2, 2)]
+CORRUPTION = [0, 3, 6, 10]
+# CORRUPTION = [(4, 1, 1), (1, 4, 1), (1, 1, 4), (6, 0, 0), (0, 6, 0), (0, 0, 6), (2, 2, 2)]  # layout sweep -> files/corrupt_layout
 # CORRUPTION = [0, 3, 6, 10]   # the uniform sweep (set OUT_DIR back to files/corrupt)
+
+# Link latency ([LATENCY] model): constant = every hop 0.05; nym = mix->mix hops
+# from the Nym one-way delay matrix (client hops stay 0.05). See Latency.py.
+LATENCY_MODELS = ["constant", "nym"]
+# [LATENCY] first_hop_pause: the 2-unit wait before every real/client-dummy
+# message's first hop (2 = every result so far; 0 = removed).
+FIRST_HOP_PAUSES = [2, 0]
 
 # Repetitions per (corruption, scenario) pair. Client.py calls np.random.seed()
 # with no argument, so each repetition draws a fresh network/traffic sample.
@@ -54,16 +62,16 @@ SCENARIOS = {
         "link_based_dummies": False,
         "multiple_hop_dummies": False,
     },
-    # "client_dummies": {
-    #     "client_dummies": True,
-    #     "link_based_dummies": False,
-    #     "multiple_hop_dummies": False,
-    # },
-    # "link_based_dummies": {
-    #     "client_dummies": False,
-    #     "link_based_dummies": True,
-    #     "multiple_hop_dummies": False,
-    # },
+    "client_dummies": {
+        "client_dummies": True,
+        "link_based_dummies": False,
+        "multiple_hop_dummies": False,
+    },
+    "link_based_dummies": {
+        "client_dummies": False,
+        "link_based_dummies": True,
+        "multiple_hop_dummies": False,
+    },
     "multiple_hop_dummies": {
         "client_dummies": False,
         "link_based_dummies": False,
@@ -95,6 +103,8 @@ FIELDNAMES = [
     "l_mixes_per_layer",
     "corrupt_mixes",
     "layout",
+    "latency_model",
+    "first_hop_pause",
     "balanced_corruption",
     "client_dummies",
     "link_based_dummies",
@@ -211,11 +221,13 @@ def snapshot_outputs(prefix: str, logs_dir: Path, cfg_path: Path) -> dict[str, s
     return outputs
 
 
-def run_one(template: str, spec, scenario_name: str, flags: dict, rep: int, run_ts: str) -> dict[str, str]:
+def run_one(template: str, spec, scenario_name: str, flags: dict, latency: str, pause: float,
+            rep: int, run_ts: str) -> dict[str, str]:
     """Prepare an isolated run dir, run main.py in it, snapshot, and return the
     manifest row. Never raises: a failed run comes back with failed=1 so the
     rest of the pool carries on."""
-    prefix = f"{scenario_name}_L{N_LAYERS}_M{MIXES_PER_LAYER}_{spec_label(spec)}_R{rep:02d}"
+    prefix = (f"{scenario_name}_L{N_LAYERS}_M{MIXES_PER_LAYER}_{spec_label(spec)}"
+              f"_{latency}_P{pause:g}_R{rep:02d}")
     run_dir = RUNS_DIR / prefix
     logs_dir = run_dir / "Logs"
     if run_dir.exists():
@@ -231,6 +243,10 @@ def run_one(template: str, spec, scenario_name: str, flags: dict, rep: int, run_
     cfg["DUMMIES"]["client_dummies"] = bool_str(flags["client_dummies"])
     cfg["DUMMIES"]["link_based_dummies"] = bool_str(flags["link_based_dummies"])
     cfg["DUMMIES"]["multiple_hop_dummies"] = bool_str(flags["multiple_hop_dummies"])
+    if not cfg.has_section("LATENCY"):
+        cfg.add_section("LATENCY")
+    cfg["LATENCY"]["model"] = latency
+    cfg["LATENCY"]["first_hop_pause"] = f"{pause:g}"
     cfg_path = run_dir / "config.ini"
     with cfg_path.open("w") as f:
         cfg.write(f)
@@ -243,6 +259,8 @@ def run_one(template: str, spec, scenario_name: str, flags: dict, rep: int, run_
         "l_mixes_per_layer": str(MIXES_PER_LAYER),
         "corrupt_mixes": str(spec_count(spec)),
         "layout": spec_layout(spec) or "uniform",
+        "latency_model": latency,
+        "first_hop_pause": f"{pause:g}",
         "balanced_corruption": cfg["THREATMODEL"]["balanced_corruption"],
         "client_dummies": bool_str(flags["client_dummies"]),
         "link_based_dummies": bool_str(flags["link_based_dummies"]),
@@ -273,12 +291,14 @@ def main() -> None:
     run_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     template = CONFIG_PATH.read_text()
 
-    jobs = [(spec, name, flags, rep)
-            for spec in CORRUPTION for name, flags in SCENARIOS.items() for rep in range(REPEATS)]
+    jobs = [(spec, name, flags, lat, pause, rep)
+            for spec in CORRUPTION for name, flags in SCENARIOS.items()
+            for lat in LATENCY_MODELS for pause in FIRST_HOP_PAUSES for rep in range(REPEATS)]
     manifest_path = OUT_DIR / f"summary_corrupt_{run_ts}.csv"
     started = time.time()
     print(f"Sweep: n_layers={N_LAYERS}, l_mixes_per_layer={MIXES_PER_LAYER}, "
-          f"corruption={CORRUPTION}, scenarios={list(SCENARIOS)}, repeats={REPEATS} "
+          f"corruption={CORRUPTION}, scenarios={list(SCENARIOS)}, latency={LATENCY_MODELS}, "
+          f"first_hop_pause={FIRST_HOP_PAUSES}, repeats={REPEATS} "
           f"-> {len(jobs)} runs on {WORKERS} workers", flush=True)
 
     done = failed = 0
@@ -289,11 +309,11 @@ def main() -> None:
         writer.writeheader(); f.flush()
         futures = {pool.submit(run_one, template, *j, run_ts): j for j in jobs}
         for fut in as_completed(futures):
-            spec, name, _, rep = futures[fut]
+            spec, name, _, lat, pause, rep = futures[fut]
             row = fut.result()
             writer.writerow(row); f.flush()
             done += 1; failed += row["failed"] != "0"
-            print(f"[{done}/{len(jobs)}] {name} {spec_label(spec)} rep={rep} "
+            print(f"[{done}/{len(jobs)}] {name} {spec_label(spec)} {lat} P{pause:g} rep={rep} "
                   f"{'FAILED rc=' + row['failed'] if row['failed'] != '0' else row['_seconds'] + 's'}", flush=True)
 
     elapsed = time.time() - started

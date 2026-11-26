@@ -101,7 +101,8 @@ def load_manifest(path: Path | None, directory: Path = CORRUPT_DIR) -> pd.DataFr
     frames = [pd.read_csv(p) for p in paths]
     m = pd.concat(frames, ignore_index=True)
     before = len(m)
-    key = ["scenario", "corrupt_mixes", "repetition"] + (["layout"] if "layout" in m.columns else [])
+    key = ["scenario", "corrupt_mixes", "repetition"] + [
+        c for c in ("layout", "latency_model", "first_hop_pause") if c in m.columns]
     m = m.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
     m["mean_entropy"] = m["mean_entropy"].astype(float)
     m["corrupt_mixes"] = m["corrupt_mixes"].astype(int)
