@@ -39,6 +39,12 @@ echo "Git: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD), $
 
 module load python/3.12 || { echo "ERROR: Python 3.12 failed to load"; exit 1; }
 echo "Python loaded successfully"
+# The module puts ~/.local/lib/python3.12/site-packages at the front of
+# PYTHONPATH, ahead of the stdlib. A Python-2-only `logging` package there broke
+# `venv` (job 25596923), and PYTHONPATH also overrides the venv's own packages.
+# Nothing here needs it, so clear it, and keep user site-packages out entirely.
+unset PYTHONPATH
+export PYTHONNOUSERSITE=1
 
 mkdir -p Logs
 
