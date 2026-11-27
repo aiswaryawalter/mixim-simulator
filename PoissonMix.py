@@ -174,6 +174,13 @@ class PoissonMix(Mix):
             self.set_dummy_policy(new_message)
             if self.simulation.printing:
                 print(f"[CREATE DUMMY][{new_message.id}] created at Mix[{self.id}] Layer {self.layer}")
+            # Log the dummy *before* claiming a column, exactly as a real
+            # message is logged by Client.send_message before relay() marks it.
+            # Its one-hot then lands on its own SentMessages row (index
+            # total_messages-1) instead of aliasing the previous message's
+            # column, and the very first dummy at t=0 gets a column too.
+            new_message.time_left = self.env.now
+            self.simulation.Log.sent_messages_f(new_message)
             # to target-all-msgs
             total_messages = len(self.simulation.Log.sent_messages["MessageID"])
             while len(new_message.pr_target) < total_messages:
@@ -195,8 +202,6 @@ class PoissonMix(Mix):
                     self.Pmix.append(0.0)
                 for i in range(total_messages):
                     self.Pmix[i] += new_message.pr_target[i]
-            new_message.time_left = self.env.now
-            self.simulation.Log.sent_messages_f(new_message)
             if new_message.provides_cover:
                 self.pool.append(new_message)
             yield self.env.timeout(exponential(self.rate_mix_dummies))

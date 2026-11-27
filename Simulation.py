@@ -25,13 +25,16 @@ class Simulation(object):
                  flush_percent, printing, flush_timeout, threshold, routing, n_layers,
                  n_mixes_per_layer, corrupt, unifrom_corruption, probability_dist_mixes, nbr_cascacdes, client_dummies,
                  rate_client_dummies, link_based_dummies, multiple_hops_dummies, rate_mix_dummies, Network_template,
-                 corrupt_layout=None, latency=None, first_hop_pause=2):
+                 corrupt_layout=None, latency=None, first_hop_pause=0, single_real_msg=False):
 
         self.Log = Log()
         # Per-hop link delay model; the default reproduces the old constant 0.05.
         self.latency = latency if latency is not None else LinkLatency()
         # Delay before a target's first hop, see Attacker.relay().
         self.first_hop_pause = first_hop_pause
+        # Send only one Real message and end the run when it is delivered.
+        self.single_real_msg = single_real_msg
+        self.real_msg_sent = False
         self.logs = []
         self.logging = logging
         self.printing = printing
@@ -349,20 +352,55 @@ class Simulation(object):
             else:
                 if self.printing:
                     print(f"Entropy of {m}: 0.0 (row sum is not 1.0)")
-                entropy[m] = 0.0 
+                entropy[m] = 0.0
 
-  
+        # Entropy with mix-generated dummies excluded -- this is the reported
+        # 'Entropy'; the computation above is kept as 'EntropyWithMixDummies'.
+        # Column j of pr_target is row j of SentMessages; link/multi-hop dummies
+        # are logged there with type 'Dummy'. They never reach a client, so a
+        # global passive adversary knows a delivered message cannot be one of
+        # them: zero their columns in each received row and renormalise what is
+        # left over Real/ClientDummy columns (client dummies stay: to the
+        # adversary they look exactly like real messages).
+        # Same row-sum gate as above on the raw row; a row with no mass left on
+        # non-dummy columns gets NaN rather than a fake 0.
+        sent_types = np.array(self.Log.sent_messages["MessageType"])
+        mix_dummy_col = sent_types == 'Dummy'
+        n_sent = len(sent_types)
+        entropy_with_md = entropy
+        entropy = []
+        nondummy_mass = []
+        for m in range(len(tableProb)):
+            row = np.zeros(n_sent)
+            raw = np.array(tableProb[m][:n_sent], dtype=float)
+            row[:len(raw)] = raw
+            row_sum = row.sum()
+            row[mix_dummy_col] = 0.0
+            kept = row.sum()
+            nondummy_mass.append(kept)
+            if not np.isclose(row_sum, 1.0, atol=0.3):
+                entropy.append(0.0)
+            elif kept <= 0.0:
+                entropy.append(np.nan)
+            else:
+                p = row[row > 0] / kept
+                entropy.append(float(-(p * np.log2(p)).sum()) + 0.0)  # +0.0: no -0.0
+
         dict_entropy = {'Entropy': entropy}
         df_entropy = pd.DataFrame(dict_entropy)
+        df_entropy['EntropyWithMixDummies'] = entropy_with_md
+        df_entropy['NonDummyMass'] = nondummy_mass
+        df_entropy['MessageType'] = df_received_messages['MessageType'].to_numpy(copy=True)
         df_entropy['MessageID'] = df_received_messages['MessageID'].to_numpy(copy=True)
         df_entropy['TimeLeft'] = df_received_messages['MessageTimeLeft'].to_numpy(copy=True)
         df_entropy['TimeReceived'] = df_received_messages['MessageTimeReceived'].to_numpy(copy=True)
         df_entropy.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_player_Entropy.csv')
 
-        entropy_mean = np.mean(entropy)
+        # nan-aware: rows with no non-dummy mass are NaN (see above).
+        entropy_mean = np.nanmean(entropy)
         try:
-            entropy_median = np.median(entropy)
-            entropy_q25 = np.quantile(entropy, .25)
+            entropy_median = np.nanmedian(entropy)
+            entropy_q25 = np.nanquantile(entropy, .25)
         except:
             entropy_median = 0
             entropy_q25 = 0

@@ -70,6 +70,13 @@ class Attacker:
         self.simulation.Log.log_link_load(msg, sender, receiver, self.env.now, link_delay)
         yield self.env.timeout(link_delay)  # 'link' delay, see Latency.py
         receiver.receive_message(msg)
+        # single_real_msg: end as soon as the one Real message reaches its receiver.
+        if (self.simulation.single_real_msg and msg.type == 'Real'
+                and receiver is msg.route[-1] and not self.simulation.endEvent.triggered):
+            if self.simulation.printing:
+                print(f'Single real message {msg.id} delivered at {self.env.now}; ending simulation')
+            self.simulation.endEvent.succeed()
+            return
         self.checkEndSim()
 
     def checkEndSim(self):  # check to end simulation logic

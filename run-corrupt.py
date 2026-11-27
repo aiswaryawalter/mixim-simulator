@@ -39,8 +39,9 @@ CORRUPTION = [0, 3, 6, 10]
 # from the Nym one-way delay matrix (client hops stay 0.05). See Latency.py.
 LATENCY_MODELS = ["constant", "nym"]
 # [LATENCY] first_hop_pause: the 2-unit wait before every real/client-dummy
-# message's first hop (2 = every result so far; 0 = removed).
-FIRST_HOP_PAUSES = [2, 0]
+# message's first hop (2 = every result before 2026-11-27; 0 = removed, the
+# default since then). Add 2 back here only to reproduce old results.
+FIRST_HOP_PAUSES = [0]
 
 # Repetitions per (corruption, scenario) pair. Client.py calls np.random.seed()
 # with no argument, so each repetition draws a fresh network/traffic sample.

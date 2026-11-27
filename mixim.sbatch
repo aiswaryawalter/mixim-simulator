@@ -80,7 +80,9 @@ python3.12 -c "from main import main; print('Import successful')" || {
 echo "=== STARTING JOB ==="
 # No tee: per-hop prints are gated behind printing=False now, and each run's
 # own stdout goes to runs/<prefix>/stdout.log.
-python3.12 run-corrupt.py
+# Driver is selectable at submit time:
+#   sbatch --export=ALL,DRIVER=run-scenarios.py mixim.sbatch
+python3.12 "${DRIVER:-run-corrupt.py}"
 
 EXIT_CODE=$?
 echo "=== JOB COMPLETED with exit code: $EXIT_CODE ===" 

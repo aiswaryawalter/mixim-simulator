@@ -127,6 +127,12 @@ class Client:
         while True:
             message, sending_time = self.create_message(message_type, rate_client)
             yield self.env.timeout(sending_time)
+            # single_real_msg: only the first Real message (across all clients)
+            # is ever sent; the simulation ends when it is delivered (Relay.py).
+            if message_type == 'Real' and self.simulation.single_real_msg:
+                if self.simulation.real_msg_sent:
+                    return
+                self.simulation.real_msg_sent = True
             message.time_left = self.env.now
             self.log.sent_messages_f(message)
             self.env.process(self.simulation.attacker.relay(message, self, message.route[1]))

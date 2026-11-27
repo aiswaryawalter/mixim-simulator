@@ -112,16 +112,21 @@ def main(rate):
                           matrix=latency_vars.get('matrix', 'nym_latency/oneway_delay_ms.csv'),
                           ms_per_unit=float(latency_vars.get('ms_per_unit', 1000)),
                           constant_delay=float(latency_vars.get('constant_delay', 0.05)))
-    first_hop_pause = float(latency_vars.get('first_hop_pause', 2))
+    first_hop_pause = float(latency_vars.get('first_hop_pause', 0))
     print(f"[LATENCY] model={latency_model}, mean mix-mix delay={latency.mean_mix_delay:.4f}, "
           f"first_hop_pause={first_hop_pause}")
+
+    # [DEFAULT] single_real_msg: send one real message and end when it is delivered.
+    single_real_msg = config['DEFAULT'].getboolean('single_real_msg', fallback=False)
+    if single_real_msg:
+        print("[SINGLE] single_real_msg=True: one real message, run ends on its delivery")
 
     weights = Weights(n_layer, n_mix_per_layer)
     simulation = Simulation(mix_type=mix_type, simDuration=20, rate_client=1/lambda_c, mu=mu, logging=True,
                             topology=topology,fully_connected= fully_connected, n_clients=n_clients, flush_percent=flush_percent, printing=False, flush_timeout=timeout, threshold=threshold, routing=routing, n_layers=n_layer,
                             n_mixes_per_layer=n_mix_per_layer,corrupt= corrupt_mixes,unifrom_corruption= balanced_corruption,probability_dist_mixes=weights,nbr_cascacdes = n_cascade, client_dummies=client_dummies,rate_client_dummies = rate_client_dummies, link_based_dummies = link_dummies, multiple_hops_dummies = multiple_hops_dummies,rate_mix_dummies = rate_mix_dummies,
                             Network_template=None, corrupt_layout=corrupt_layout, latency=latency,
-                            first_hop_pause=first_hop_pause)
+                            first_hop_pause=first_hop_pause, single_real_msg=single_real_msg)
 
     now = time.time()
     entropy, entropy_mean, entropy_median , entropy_q25= simulation.run()
