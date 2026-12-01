@@ -1,4 +1,4 @@
-# entropy-combined
+# mixim simulator
 
 A SimPy mixnet simulator for measuring how **dummy traffic** affects sender anonymity (entropy), with every dummy-timing feature in one code base:
 
