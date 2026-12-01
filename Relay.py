@@ -84,6 +84,12 @@ class Attacker:
         # if self.env.now >= (self.simulation.SimDuration + self.simulation.burnout)and (self.simulation.n_targets == self.n_target_chosen_attacker):
         # to target-all-msgs
         if self.env.now >= (self.simulation.SimDuration + self.simulation.burnout):
+            # Drain window: keep running past SimDuration until enough Real
+            # messages have been delivered (Simulation.drain_complete).
+            if self.simulation.drain and not self.simulation.drain_complete():
+                return
+            if self.simulation.endEvent.triggered:
+                return
             if self.simulation.printing:
                 print('Simulation duration limit reached')
             self.simulation.endEvent.succeed()  # end simulation if time has expired

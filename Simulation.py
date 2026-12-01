@@ -6,7 +6,10 @@ import numpy as np
 from Relay import Attacker
 from Log import Log
 from Latency import LinkLatency
+from Schedule import DummySchedule
 from util import XRD_New
+import json
+import math
 import os
 
 DEFAULT_TOPOLOGY = 'stratified'
@@ -25,9 +28,25 @@ class Simulation(object):
                  flush_percent, printing, flush_timeout, threshold, routing, n_layers,
                  n_mixes_per_layer, corrupt, unifrom_corruption, probability_dist_mixes, nbr_cascacdes, client_dummies,
                  rate_client_dummies, link_based_dummies, multiple_hops_dummies, rate_mix_dummies, Network_template,
-                 corrupt_layout=None, latency=None, first_hop_pause=0, single_real_msg=False):
+                 corrupt_layout=None, latency=None, first_hop_pause=0, single_real_msg=False,
+                 client_dummy_schedule=None, mix_dummy_schedule=None,
+                 drain=False, msg_delivery_percent=100.0, drain_timeout=None):
 
         self.Log = Log()
+        # Inter-arrival times of client / mix dummies (Schedule.py). The default
+        # is the constant rho-derived rate, i.e. linkload-corruption's behaviour.
+        self.client_dummy_schedule = client_dummy_schedule or DummySchedule('constant', rate_client_dummies)
+        self.mix_dummy_schedule = mix_dummy_schedule or DummySchedule('constant', rate_mix_dummies)
+        # Drain / transition window: with drain on, clients stop sending Real
+        # messages at SimDuration and the run continues (dummies keep flowing)
+        # until msg_delivery_percent of the Real messages sent have been
+        # delivered, or until SimDuration + drain_timeout as a safety stop.
+        self.drain = drain
+        self.msg_delivery_percent = msg_delivery_percent
+        self.drain_timeout = drain_timeout
+        self.real_sent = 0        # Real messages sent (Client.send_message)
+        self.real_received = 0    # Real messages delivered (Client.receive_message)
+        self.load_duration = simDuration  # denominator of LinkSummary rates, see run()
         # Per-hop link delay model; the default reproduces the old constant 0.05.
         self.latency = latency if latency is not None else LinkLatency()
         # Delay before a target's first hop, see Attacker.relay().
@@ -98,6 +117,19 @@ class Simulation(object):
         self.startAttack = False  # if the attacker is allowed to choose a target message
         self.NumberMsgsDropped = 0
         self.numberrounds = []
+
+    def real_traffic_open(self):
+        """False once the drain window has started: no new Real messages."""
+        return not (self.drain and self.env.now >= self.SimDuration)
+
+    def drain_complete(self):
+        """End condition of the drain window (checked only after SimDuration)."""
+        if self.drain_timeout is not None and self.env.now >= self.SimDuration + self.drain_timeout:
+            return True
+        if self.real_sent == 0:
+            return True
+        required = math.floor((self.msg_delivery_percent / 100.0) * self.real_sent)
+        return self.real_received >= required
 
     def set_stable_mix(self, index):
         if self.printing:
@@ -197,9 +229,9 @@ class Simulation(object):
         summary['AvgMsgsPerLink'] = summary['TotalMsgs'] / summary['NumLinks']
         summary['AvgRealPerLink'] = summary['RealMsgs'] / summary['NumLinks']
         summary['AvgDummyPerLink'] = summary['DummyMsgs'] / summary['NumLinks']
-        summary['RatePerLinkPerTime'] = summary['AvgMsgsPerLink'] / self.SimDuration
-        summary['RateRealPerLinkPerTime'] = summary['AvgRealPerLink'] / self.SimDuration
-        summary['RateDummyPerLinkPerTime'] = summary['AvgDummyPerLink'] / self.SimDuration
+        summary['RatePerLinkPerTime'] = summary['AvgMsgsPerLink'] / self.load_duration
+        summary['RateRealPerLinkPerTime'] = summary['AvgRealPerLink'] / self.load_duration
+        summary['RateDummyPerLinkPerTime'] = summary['AvgDummyPerLink'] / self.load_duration
 
         # Global mix-mix summary across all transitions
         total_msgs_all = int(df_mix.shape[0])
@@ -219,9 +251,9 @@ class Simulation(object):
             'AvgMsgsPerLink': total_msgs_all / total_mixmix_links,
             'AvgRealPerLink': real_msgs_all / total_mixmix_links,
             'AvgDummyPerLink': dummy_msgs_all / total_mixmix_links,
-            'RatePerLinkPerTime': (total_msgs_all / total_mixmix_links) / self.SimDuration,
-            'RateRealPerLinkPerTime': (real_msgs_all / total_mixmix_links) / self.SimDuration,
-            'RateDummyPerLinkPerTime': (dummy_msgs_all / total_mixmix_links) / self.SimDuration
+            'RatePerLinkPerTime': (total_msgs_all / total_mixmix_links) / self.load_duration,
+            'RateRealPerLinkPerTime': (real_msgs_all / total_mixmix_links) / self.load_duration,
+            'RateDummyPerLinkPerTime': (dummy_msgs_all / total_mixmix_links) / self.load_duration
 
         }])
 
@@ -260,14 +292,31 @@ class Simulation(object):
             print('----------Starting Simulation----------')
         if self.printing:
             print('Topology: {}'.format(self.topology))
+        ended_by = 'end_event'
         if time is None:
-            self.env.run(until=self.endEvent)
+            try:
+                self.env.run(until=self.endEvent)
+            except RuntimeError as e:
+                # Under drain with no dummy stream (baseline) the event queue can
+                # empty before the delivery threshold is checked again; finish
+                # with what was logged instead of crashing.
+                if 'No scheduled events left' in str(e) and not self.endEvent.triggered:
+                    ended_by = 'no_events_left'
+                else:
+                    raise
         else:
             self.env.run(until=time)
+            ended_by = 'until_time'
 
         if self.printing:
             print('----------Simulation Ended---------')
             print('\n')
+
+        sim_end_time = float(self.env.now)
+        # Under drain the run outlives SimDuration and the link-load counts
+        # include the drain tail, so per-time rates use the real run length.
+        # Without drain this stays SimDuration, as in linkload-corruption.
+        self.load_duration = max(float(self.SimDuration), sim_end_time) if self.drain else self.SimDuration
 
         # Data from Clients(senders and receivers)
         df_sent_messages = pd.DataFrame(self.Log.sent_messages)
@@ -303,6 +352,25 @@ class Simulation(object):
             df_link_load.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_LinkLoad.csv')
             df_link_summary.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_LinkSummary.csv')
             df_targets.to_csv(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_player_Targets.csv', index=False)
+            run_meta = {
+                'sim_duration_config': float(self.SimDuration),
+                'sim_end_time': sim_end_time,
+                'sim_extra_time': max(0.0, sim_end_time - float(self.SimDuration)),
+                'ended_by': ended_by,
+                'drain': bool(self.drain),
+                'msg_delivery_percent': float(self.msg_delivery_percent),
+                'drain_timeout': self.drain_timeout,
+                'drain_timed_out': bool(self.drain and self.drain_timeout is not None
+                                        and sim_end_time >= self.SimDuration + self.drain_timeout),
+                'real_sent': int(self.real_sent),
+                'real_received': int(self.real_received),
+                'load_duration': float(self.load_duration),
+                'client_dummy_schedule': self.client_dummy_schedule.describe() if self.client_dummies else None,
+                'mix_dummy_schedule': (self.mix_dummy_schedule.describe()
+                                       if (self.link_based_dummies or self.multiple_hop_dummies) else None),
+            }
+            with open(f'{logDir}{self.n_layers}layers_{self.n_mixes_per_layer}mixes_RunMeta.json', 'w') as f:
+                json.dump(run_meta, f, indent=2, sort_keys=True)
         else:
             pass
 

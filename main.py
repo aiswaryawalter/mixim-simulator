@@ -1,5 +1,7 @@
 from Simulation import Simulation
 from Latency import LinkLatency
+from Schedule import DummySchedule
+import math
 import time
 from multiprocessing import Pool
 from util import Weights
@@ -76,30 +78,68 @@ def main(rate):
     L = n_layer
     C = n_clients
 
+    # [DEFAULT] sim_duration (optional; 20 is linkload-corruption's hardcoded value).
+    sim_duration = float(config['DEFAULT'].get('sim_duration', '20'))
+
+    def dummy_lambda(rho_value):
+        """Per-source dummy rate (events / time unit) for the active dummy type, or 0."""
+        if client_dummies:
+            return (rho_value * (M ** 2)) / C                 # lambda_cd = rho*M^2/C
+        if link_dummies:
+            return rho_value * M                              # lambda_ld = rho*M
+        if multiple_hops_dummies:
+            denom = sum((L - r) for r in range(1, L))         # = L(L-1)/2
+            return ((L - 1) * M * rho_value) / denom          # lambda_md = 2*M*rho/L
+        return 0.0
+
+    lam = dummy_lambda(rho)
+    if (client_dummies or link_dummies or multiple_hops_dummies) and lam <= 0:
+        raise ValueError("dummy rate must be > 0 (check rho)")
     if client_dummies:
-        # lambda_cd = (rho * M^2) / C
-        lambda_cd = (rho * (M ** 2)) / C
-        if lambda_cd <= 0:
-            raise ValueError("lambda_cd must be > 0")
-        rate_client_dummies = 1.0 / lambda_cd
-        print(f"[DUMMIES][CLIENT] rho={rho}, lambda_cd={lambda_cd}, rate_client_dummies={rate_client_dummies}")
-
+        rate_client_dummies = 1.0 / lam
+        print(f"[DUMMIES][CLIENT] rho={rho}, lambda_cd={lam}, rate_client_dummies={rate_client_dummies}")
     elif link_dummies:
-        # lambda_ld = rho * M
-        lambda_ld = rho * M
-        if lambda_ld <= 0:
-            raise ValueError("lambda_ld must be > 0")
-        rate_mix_dummies = 1.0 / lambda_ld
-        print(f"[DUMMIES][LINK] rho={rho}, lambda_ld={lambda_ld}, rate_mix_dummies={rate_mix_dummies}")
-
+        rate_mix_dummies = 1.0 / lam
+        print(f"[DUMMIES][LINK] rho={rho}, lambda_ld={lam}, rate_mix_dummies={rate_mix_dummies}")
     elif multiple_hops_dummies:
-        # lambda_md = ((L-1) * M * rho) / sum_{r=1}^{L-1}(L-r) = 2*M*rho/L
-        denom = sum((L - r) for r in range(1, L))
-        lambda_md = ((L - 1) * M * rho) / denom
-        if lambda_md <= 0:
-            raise ValueError("lambda_md must be > 0")
-        rate_mix_dummies = 1.0 / lambda_md
-        print(f"[DUMMIES][MULTIHOP] rho={rho}, lambda_md={lambda_md}, rate_mix_dummies={rate_mix_dummies}")
+        rate_mix_dummies = 1.0 / lam
+        print(f"[DUMMIES][MULTIHOP] rho={rho}, lambda_md={lam}, rate_mix_dummies={rate_mix_dummies}")
+
+    # Dummy timing (Schedule.py). constant = linkload-corruption's behaviour.
+    #   burst:     burst_rho on [0, burst_duration), then rho.
+    #   exp_decay: lambda(t) = lambda0 e^{-alpha t}, lambda0 chosen so the
+    #              expected count over [0, sim_duration] equals the constant-rate count.
+    dummy_schedule = dummies_vars.get('dummy_schedule', 'constant').strip()
+    sched_kw = {}
+    if dummy_schedule == 'burst':
+        burst_rho = float(dummies_vars['burst_rho'])
+        burst_duration = float(dummies_vars['burst_duration'])
+        burst_lam = dummy_lambda(burst_rho)
+        if lam > 0 and burst_lam <= 0:
+            raise ValueError("burst_rho must be > 0")
+        sched_kw = dict(burst_scale=(1.0 / burst_lam) if burst_lam > 0 else 0.0, burst_end=burst_duration)
+        print(f"[DUMMIES][BURST] burst_rho={burst_rho}, burst_duration={burst_duration}, "
+              f"burst_lambda={burst_lam}, sustain_lambda={lam}")
+    elif dummy_schedule == 'exp_decay':
+        alpha = float(dummies_vars['alpha'])
+        if alpha <= 0:
+            raise ValueError("alpha must be > 0 for exp_decay")
+        exp_factor = 1.0 - math.exp(-alpha * sim_duration)
+        lambda0 = alpha * lam * sim_duration / exp_factor
+        sched_kw = dict(alpha=alpha, lambda0=lambda0)
+        print(f"[DUMMIES][EXP_DECAY] alpha={alpha}, lambda_base={lam}, lambda0={lambda0}")
+    elif dummy_schedule != 'constant':
+        raise ValueError(f"dummy_schedule must be constant, burst or exp_decay, got {dummy_schedule!r}")
+    client_schedule = DummySchedule(dummy_schedule, rate_client_dummies, **sched_kw)
+    mix_schedule = DummySchedule(dummy_schedule, rate_mix_dummies, **sched_kw)
+
+    # [DRAIN] transition window (optional section; off when absent).
+    drain_vars = config['DRAIN'] if config.has_section('DRAIN') else {}
+    drain = str(drain_vars.get('drain', 'False')).strip().lower() in ('1', 'true', 'yes', 'on')
+    msg_delivery_percent = float(drain_vars.get('msg_delivery_percent', '100'))
+    drain_timeout_str = str(drain_vars.get('drain_timeout', '')).strip()
+    drain_timeout = float(drain_timeout_str) if drain_timeout_str else None
+    print(f"[DRAIN] drain={drain}, msg_delivery_percent={msg_delivery_percent}, drain_timeout={drain_timeout}")
 
 
 
@@ -122,11 +162,14 @@ def main(rate):
         print("[SINGLE] single_real_msg=True: one real message, run ends on its delivery")
 
     weights = Weights(n_layer, n_mix_per_layer)
-    simulation = Simulation(mix_type=mix_type, simDuration=20, rate_client=1/lambda_c, mu=mu, logging=True,
+    simulation = Simulation(mix_type=mix_type, simDuration=sim_duration, rate_client=1/lambda_c, mu=mu, logging=True,
                             topology=topology,fully_connected= fully_connected, n_clients=n_clients, flush_percent=flush_percent, printing=False, flush_timeout=timeout, threshold=threshold, routing=routing, n_layers=n_layer,
                             n_mixes_per_layer=n_mix_per_layer,corrupt= corrupt_mixes,unifrom_corruption= balanced_corruption,probability_dist_mixes=weights,nbr_cascacdes = n_cascade, client_dummies=client_dummies,rate_client_dummies = rate_client_dummies, link_based_dummies = link_dummies, multiple_hops_dummies = multiple_hops_dummies,rate_mix_dummies = rate_mix_dummies,
                             Network_template=None, corrupt_layout=corrupt_layout, latency=latency,
-                            first_hop_pause=first_hop_pause, single_real_msg=single_real_msg)
+                            first_hop_pause=first_hop_pause, single_real_msg=single_real_msg,
+                            client_dummy_schedule=client_schedule, mix_dummy_schedule=mix_schedule,
+                            drain=drain, msg_delivery_percent=msg_delivery_percent,
+                            drain_timeout=drain_timeout)
 
     now = time.time()
     entropy, entropy_mean, entropy_median , entropy_q25= simulation.run()

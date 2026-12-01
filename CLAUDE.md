@@ -8,6 +8,22 @@ A SimPy discrete-event mixnet simulator used for research on **dummy-traffic str
 
 No tests, no linter, no build step. Validation is "run a simulation and look at the CSVs/plots".
 
+## This folder: all schedules + transition window (entropy-combined)
+
+Created 2026-12-01 from `entropy-transition` (code and scripts only; no data). It is the one place to run any combination of dummy type × schedule (constant / burst / exp_decay) × drain on/off. Differences from entropy-transition: `run-sweep.py` writes to `files/combined/` with manifest tag `combined`, `CORRUPTION = [0]`, the default `SWEEP` lists all three schedules with drain on, and `MIXIM_REPEATS` overrides `REPEATS`; ready-made grids are in `sweeps/`; `ConfigFile.ini` has `burst_rho = 6`. README.md lists every parameter combination for reviewers. The paragraphs below describe the lineage it inherits (text written for entropy-transition: read its `files/transition/` / `summary_transition_` as `files/combined/` / `summary_combined_` here).
+
+Copied from `linkload-corruption` on 2026-11-30 (working tree, including its uncommitted edits), so it carries every change described below: mix-dummy columns excluded from `Entropy`, mix dummies logged before their one-hot, non-covering dummies kept out of pools, `first_hop_pause = 0`, silent `printing=False`, per-run `MIXIM_CONFIG`/`MIXIM_LOGDIR`, `corrupt_layout`, the Nym latency model. `entropy-burst`, `entropy-exponential` and `entropy-transition` share **identical code**; they differ only in `ConfigFile.ini` defaults and the `SWEEP` block of `run-sweep.py`. Keep it that way: a code fix in one folder should be copied to the other two.
+
+Added on top of linkload-corruption:
+
+- **`[DUMMIES] dummy_schedule`** (`Schedule.py`) sets the timing of whichever dummy type is on (client, link or multi-hop): `constant` (linkload-corruption's behaviour), `burst` (rate from `burst_rho` on `[0, burst_duration)`, then from `rho`), or `exp_decay` (`λ(t) = λ0·e^(−αt)`, with `λ0` chosen so the expected count over `sim_duration` equals the constant-rate count). Rates use the same per-type formulas as `rho` (`λ_cd = ρM²/C`, `λ_ld = ρM`, `λ_md = 2Mρ/L`). Both schedules are sampled exactly: burst by resampling at the boundary, exp-decay by inverting the integrated rate. linkload-exponential resampled at the current rate after each event instead, which is an approximation. Start-of-session burst client dummies are plain `ClientDummy` (linkload-burst called them `BurstDummy`, which the new entropy code would not have recognised). Mix dummies keep linkload-corruption's ordering: created, logged and pooled first, then wait one gap before leaving.
+- **`[DRAIN]`** is the transition window from `transition-window`. With `drain = True`, clients stop sending `Real` messages at `sim_duration`, while dummies keep flowing. The run ends once `msg_delivery_percent` of the Real messages sent have been delivered (counted in `Simulation.real_sent`/`real_received`), or at `sim_duration + drain_timeout` as a safety stop. A run that empties its event queue first ends cleanly instead of crashing. Under drain, `LinkSummary` rates divide by the actual run length (`load_duration`), because the counts include the drain tail.
+- **`[DEFAULT] sim_duration`** replaces the hardcoded 20.
+- **`..._RunMeta.json`** per run records the end time, why the run ended, `real_sent`/`real_received`, the drain settings and both schedules.
+- **`run-sweep.py`** is `run-corrupt.py` plus a `SWEEP` grid of `(section, key) -> values`. Values that cannot affect a run are collapsed and the duplicate jobs dropped: schedule keys for the baseline, `burst_*` unless the schedule is burst, `alpha` unless it is exp_decay, and drain keys unless drain is on. Output goes to `files/transition/`, with manifest `summary_transition_<ts>.csv` (which carries the swept values plus `sim_end_time`, `real_sent`, `real_received`) and a snapshotted `_RunMeta.json`. `LATENCY_MODELS = ["nym"]` by default. `mixim.sbatch` runs `run-sweep.py` unless `DRIVER=` is set. `plot-corrupt.py` globs `summary_corrupt_*` and does not group by the swept keys, so plotting these manifests still needs a script.
+
+Defaults: `dummy_schedule = constant`, `drain = True`, `msg_delivery_percent = 99`, `drain_timeout = 20`. The sweep runs corruption 0/3/6/10 × 4 scenarios (baseline included) × 10 repeats = 160 runs.
+
 ## Commands
 
 ```bash
@@ -16,11 +32,12 @@ pip install -r requirements.txt
 
 python main.py                          # one simulation using ConfigFile.ini as-is
 python run.py                           # sweep: mixes-per-layer 3..10 x 4 dummy scenarios -> files/
-python run-corrupt.py                   # sweep: corrupt_mixes 0/3/6 x 3 dummy scenarios -> files/corrupt/
+python run-sweep.py                     # this folder's sweep (SWEEP grid x corruption x scenarios) -> files/transition/
+python run-corrupt.py                   # linkload-corruption's sweep, unchanged (reads this folder's config, so the schedule/drain defaults apply)
 python plot.py                          # entropy-vs-arrival-time grid from files/*_Entropy.csv
 python plot-corrupt.py                  # 7 figures + table, merging every files/corrupt/summary_corrupt_*.csv
 
-sbatch mixim.sbatch                     # SLURM (epyc-256, --exclusive, 16 workers, 1 day); recreates the venv, then runs run-corrupt.py
+sbatch mixim.sbatch                     # SLURM (epyc-256, --exclusive, 16 workers, 1 day); recreates the venv, then runs run-sweep.py (DRIVER=... to override)
 ```
 
 There is no checked-in venv and no smoke test. Before iterating on code, cut `n_clients` (250 → ~10) and `l_mixes_per_layer` in `ConfigFile.ini`: cost is O(N²) in messages (see below), so the stock config is a multi-hour run, not a sanity check. Restore the config afterwards — the sweep drivers read it as their base.

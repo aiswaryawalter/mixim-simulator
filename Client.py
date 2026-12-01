@@ -117,6 +117,8 @@ class Client:
             if self.simulation.printing:
                 print(f'ClientDummy {message.id} dropped at destination Client {self.id} at time {self.env.now}')
         self.log.received_messages_f(message)
+        if message.type == 'Real':
+            self.simulation.real_received += 1   # drain end condition
         if message.target_bool and self.simulation.printing:
             print(f'Target message arrived at destination Client at time {self.env.now}')
         if message.type == 'Real' or message.type == 'ClientDummy':
@@ -126,7 +128,17 @@ class Client:
     def send_message(self, message_type, rate_client):
         while True:
             message, sending_time = self.create_message(message_type, rate_client)
+            if message_type == 'ClientDummy':
+                # Constant / burst / exp-decay timing, see Schedule.py.
+                sending_time = self.simulation.client_dummy_schedule.gap(self.env.now)
+                if not np.isfinite(sending_time):
+                    return   # exp-decay stream has run out
+                message.delays[0] = sending_time
             yield self.env.timeout(sending_time)
+            # Drain window: no new Real messages once SimDuration is reached;
+            # dummies keep flowing while what is already in flight drains.
+            if message_type == 'Real' and not self.simulation.real_traffic_open():
+                return
             # single_real_msg: only the first Real message (across all clients)
             # is ever sent; the simulation ends when it is delivered (Relay.py).
             if message_type == 'Real' and self.simulation.single_real_msg:
@@ -135,6 +147,8 @@ class Client:
                 self.simulation.real_msg_sent = True
             message.time_left = self.env.now
             self.log.sent_messages_f(message)
+            if message_type == 'Real':
+                self.simulation.real_sent += 1   # drain end condition
             self.env.process(self.simulation.attacker.relay(message, self, message.route[1]))
 
     def receive_ack(self, message):  # Message received

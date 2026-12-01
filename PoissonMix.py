@@ -204,6 +204,13 @@ class PoissonMix(Mix):
                     self.Pmix[i] += new_message.pr_target[i]
             if new_message.provides_cover:
                 self.pool.append(new_message)
-            yield self.env.timeout(exponential(self.rate_mix_dummies))
+            # Constant / burst / exp-decay timing, see Schedule.py. When an
+            # exp-decay stream runs out, the dummy already logged and pooled
+            # above is still sent (now), so it does not sit in the pool forever.
+            gap = self.simulation.mix_dummy_schedule.gap(self.env.now)
+            last = not np.isfinite(gap)
+            yield self.env.timeout(0 if last else gap)
             dummy_id += 1
             self.env.process(self.send_msg(new_message))
+            if last:
+                return

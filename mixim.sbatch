@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=nym-latency
+#SBATCH --job-name=entropy-combined
 #SBATCH --output=Logs/mixim-%j.out
 #SBATCH --error=Logs/mixim-%j.err
 #SBATCH --partition=epyc-256
@@ -52,10 +52,14 @@ echo "Creating Python virtual environment..."
 # --clear is required: a venv left over from an older python module points at an
 # interpreter path that no longer exists, and plain `venv` cannot replace the
 # dangling bin/python3.12 symlink (fails with Errno 2).
-python3.12 -m venv --clear venv_mixim || { echo "ERROR: venv creation failed"; exit 1; }
+# VENV selects the venv dir. Every job --clears it, so two jobs running at the
+# same time MUST use different ones, or the second wipes the first's Python:
+#   sbatch --export=ALL,VENV=venv_quick,... mixim.sbatch
+VENV="${VENV:-venv_mixim}"
+python3.12 -m venv --clear "$VENV" || { echo "ERROR: venv creation failed"; exit 1; }
 
 echo "Activating virtual environment..."
-source venv_mixim/bin/activate || { echo "ERROR: venv activation failed"; exit 1; }
+source "$VENV/bin/activate" || { echo "ERROR: venv activation failed"; exit 1; }
 
 echo "Python version: $(python3.12 --version)"
 echo "Python path: $(which python3.12)"
@@ -81,8 +85,8 @@ echo "=== STARTING JOB ==="
 # No tee: per-hop prints are gated behind printing=False now, and each run's
 # own stdout goes to runs/<prefix>/stdout.log.
 # Driver is selectable at submit time:
-#   sbatch --export=ALL,DRIVER=run-scenarios.py mixim.sbatch
-python3.12 "${DRIVER:-run-corrupt.py}"
+#   sbatch --export=ALL,DRIVER=run-corrupt.py mixim.sbatch
+python3.12 "${DRIVER:-run-sweep.py}"
 
 EXIT_CODE=$?
 echo "=== JOB COMPLETED with exit code: $EXIT_CODE ===" 

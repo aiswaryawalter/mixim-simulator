@@ -12,6 +12,8 @@ Env overrides (all optional):
   MIXIM_BASE_CONFIG  template config        (default ConfigFile.ini)
   MIXIM_REPEATS      repetitions/scenario   (default 10)
   MIXIM_OUT          output directory       (default files/scenarios)
+  MIXIM_RUNS         per-run scratch dir    (default runs/; set it when two
+                     sweeps run at the same time)
 """
 import configparser
 import importlib.util
@@ -31,6 +33,9 @@ cfg.read(base)
 # these module globals at call time, so overriding them here is enough.
 rc.CONFIG_PATH = base
 rc.OUT_DIR = Path(os.environ.get("MIXIM_OUT", ROOT / "files" / "scenarios"))
+# Separate scratch dir lets two sweeps run at once: run dirs are named by
+# scenario/rep only, and run_one() deletes an existing one before starting.
+rc.RUNS_DIR = Path(os.environ.get("MIXIM_RUNS", rc.RUNS_DIR))
 rc.N_LAYERS = int(cfg["TOPOLOGY"]["n_layers"])
 rc.MIXES_PER_LAYER = int(cfg["TOPOLOGY"]["l_mixes_per_layer"])
 layout = cfg["THREATMODEL"].get("corrupt_layout", "").strip()

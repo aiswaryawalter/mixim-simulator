@@ -1,0 +1,3 @@
+{"DUMMIES.dummy_schedule": ["constant", "burst", "exp_decay"],
+ "DUMMIES.burst_rho": ["6"], "DUMMIES.burst_duration": ["2"], "DUMMIES.alpha": ["0.2"],
+ "DRAIN.drain": ["True"], "DRAIN.msg_delivery_percent": ["99"]}
