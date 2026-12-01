@@ -10,3 +10,5 @@ slurm-*
 /nym_latency/rtt_ms.csv
 /nym_latency/link_delays.csv
 /nym_latency/link_delays.json
+
+CLAUDE.md
